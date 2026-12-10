@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -42,7 +44,7 @@ jobs:
           fi
 
       - name: Write key
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
         run: |
           # Prefer NP-style secrets, then fall back to legacy KEYSTORE_* secrets.
           STORE_B64='${{ secrets.KEY_STORE }}'
@@ -80,7 +82,7 @@ jobs:
           echo 'android.native.buildOutput=verbose' >> gradle.properties
           echo 'org.gradle.caching=true' >> gradle.properties
           echo 'org.gradle.parallel=true' >> gradle.properties
-          ./gradlew :manager:assembleRelease :manager:assembleDebug
+          ./gradlew :manager:testDebugUnitTest :manager:assembleRelease :manager:assembleDebug
           releaseName=`ls manager/build/outputs/apk/release/shizuku*-v*-release.apk | awk -F '(/|.apk)' '{print $6}'` && echo "releaseName=$releaseName" >> $GITHUB_OUTPUT
           debugName=`ls manager/build/outputs/apk/debug/shizuku*-v*-debug.apk | awk -F '(/|.apk)' '{print $6}'` && echo "debugName=$debugName" >> $GITHUB_OUTPUT
       - name: Upload release
@@ -100,3 +102,19 @@ jobs:
         with:
           name: mappings
           path: "manager/build/outputs/mapping/release"
+      - name: Publish GitHub Release
+        if: success() && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" manager/build/outputs/apk/release/*.apk manager/build/outputs/apk/debug/*.apk --clobber
+          else
+            gh release create "$TAG" \
+              manager/build/outputs/apk/release/*.apk \
+              manager/build/outputs/apk/debug/*.apk \
+              --verify-tag \
+              --title "$TAG" \
+              --generate-notes
+          fi
