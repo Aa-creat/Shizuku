@@ -92,8 +92,14 @@
     <string name="auto_pairing_notification_access_tooltip">自动配对需要“通知使用权”来从系统设置中获取配对码。</string>
     <string name="settings_adb_root">ADB root（root 调试）</string>
     <string name="settings_adb_root_summary">对于以 userdebug 模式构建的系统，Shizuku 可以先将 adbd 重启到 root 模式，然后以 root 模式启动</string>
+    <string name="settings_tcp_mode">TCP 模式</string>
+    <string name="settings_tcp_mode_summary">通过无线调试启动后将 adbd 切换到 TCP 端口监听，以便在无 Wi-Fi 时也能重连启动</string>
     <string name="settings_tcpip_port">TCP/IP 端口</string>
-    <string name="settings_tcpip_port_summary">在通过无线调试启动后，更改 adbd 的 TCP/IP 监听端口\n点击编辑，留空则视为禁用</string>
+    <string name="settings_tcpip_port_summary">在通过无线调试启动后，更改 adbd 的 TCP/IP 监听端口。\n留空将重置为默认端口（5555）。</string>
+    <string name="settings_tcpip_port_summary_current">当前端口：%1$d</string>
+    <string name="settings_tcpip_port_default">5555（默认）</string>
+    <string name="settings_auto_disable_usb_debugging">停止时自动关闭 USB 调试</string>
+    <string name="settings_auto_disable_usb_debugging_summary">手动停止 Shizuku 时自动关闭 USB 调试。需要 WRITE_SECURE_SETTINGS 权限。</string>
     <string name="permission_warning_template"><![CDATA[要允许<b>%1$s</b>%2$s吗？]]></string>
     <string name="grant_dialog_button_allow_always">始终允许</string>
     <string name="grant_dialog_button_allow_once">允许一次</string>
@@ -181,7 +187,7 @@
     <string name="settings_battery_optimization_optimized">受优化限制（点按前往设置）</string>
     <string name="settings_grant_note"><![CDATA[<h1>注意</h1>\n<p>此功能需要 <u><tt>WRITE_SECURE_SETTINGS</tt></u> 权限。</p>\n<h1>警告</h1>\n<p><u><tt>WRITE_SECURE_SETTINGS</tt></u> 是高度敏感的权限，仅在明确操作风险时启用。后续可能产生的任何后果均由用户自行承担。</p>]]></string>
     <string name="settings_watchdog_adb">ADB/TCP 守护</string>
-    <string name="settings_watchdog_adb_summary">在通过 ADB/TCP 启动后监控 Shizuku；若服务被杀死，则最多自动重启 5 次</string>
+    <string name="settings_watchdog_adb_summary">持续监控 Shizuku 服务状态，并在意外停止时自动尝试重启恢复</string>
     <string name="notification_channel_watchdog">守护状态</string>
     <string name="notification_watchdog_title">Shizuku 守护已启用</string>
     <string name="notification_watchdog_content">如果 ADB/TCP 启动的 Shizuku 服务被杀死，将自动尝试重启</string>
@@ -214,4 +220,80 @@
     <!-- Developer Options Navigation -->
     <string name="dialog_developer_options_required_title">开发者选项未开启</string>
     <string name="dialog_developer_options_required_message">请先在系统设置中开启开发者选项，然后再打开无线调试。</string>
+
+    <!-- Watchdog & Auth Notifications -->
+    <string name="watchdog_turn_off">关闭</string>
+    <string name="notification_channel_watchdog_crash">守护崩溃通知</string>
+    <string name="watchdog_shizuku_crashed_title">Shizuku 意外停止</string>
+    <string name="watchdog_shizuku_crashed_text">守护进程正在尝试自动重启 Shizuku。</string>
+    <string name="watchdog_shizuku_crashed_action_turn_off_alerts">关闭提醒</string>
+    <string name="notification_channel_auth_errors">认证错误</string>
+    <string name="notification_auth_missing_title">缺少授权令牌</string>
+    <string name="notification_auth_missing_message">此广播缺少必需的 \"auth\" 令牌参数。</string>
+    <string name="notification_auth_invalid_title">授权令牌无效</string>
+    <string name="notification_auth_invalid_message">提供的 \"auth\" 令牌与 Shizuku 配置的令牌不匹配。</string>
+
+    <!-- Automation -->
+    <string name="home_automation_title">自动化</string>
+    <string name="home_automation_description">通过带认证令牌的广播在自动化应用中启动或停止 Shizuku</string>
+    <string name="home_automation_dialog_description">在自动化应用（如 Tasker 或 MacroDroid）中配置以下参数，发送带认证令牌的广播以控制 Shizuku。</string>
+    <string name="home_automation_action_start">启动</string>
+    <string name="home_automation_action_stop">停止</string>
+    <string name="home_automation_field_action">Action（操作）</string>
+    <string name="home_automation_field_package">Package（包名）</string>
+    <string name="home_automation_field_target">Target（目标）</string>
+    <string name="home_automation_field_extra">Extra（auth 令牌）</string>
+    <string name="home_automation_extra_helper">Extra 键名：auth</string>
+    <string name="home_automation_copy">复制</string>
+    <string name="home_automation_regenerate_token">重新生成令牌</string>
+    <string name="home_automation_regenerate_token_title">重新生成令牌？</string>
+    <string name="home_automation_regenerate_token_message">使用当前令牌的现有自动化流程将失效，需要同步更新后才能继续使用。</string>
+    <string name="home_automation_regenerate_token_confirm">重新生成</string>
+
+    <!-- Home Blocking Dialogs -->
+    <string name="home_dialog_reboot_required_title">需要重启设备</string>
+    <string name="home_dialog_reboot_required_message">系统尚未完成 Shizuku 权限定义的更新。请重启设备后再次打开 Shizuku。</string>
+    <string name="home_dialog_duplicate_app_detected_title">检测到重复的 Shizuku 应用</string>
+    <string name="home_dialog_duplicate_app_detected_message">设备上仍存在另一个占用 Shizuku 权限的 Shizuku 安装包。请先卸载另一个版本后再试。</string>
+    <string name="home_dialog_button_exit">退出</string>
+
+    <!-- Stealth Mode -->
+    <string name="home_stealth_title">对其他应用隐藏 Shizuku</string>
+    <string name="home_stealth_description">使用其他包名克隆 Shizuku 以对其他应用隐藏</string>
+    <string name="stealth_hide">隐藏</string>
+    <string name="stealth_unhide">取消隐藏</string>
+    <string name="stealth_rehide">重新隐藏</string>
+    <string name="stealth_working">处理中…</string>
+    <string name="stealth_mode_hide_title">隐藏 Shizuku</string>
+    <string name="stealth_mode_hide_description">生成并导出使用自定义或随机包名的 Shizuku 克隆 APK，然后卸载原版应用并安装克隆版。</string>
+    <string name="stealth_mode_unhide_title">Shizuku 当前处于隐藏状态</string>
+    <string name="stealth_mode_unhide_description">如果有应用在隐藏模式下无法检测到 Shizuku，您可以临时安装一个使用原始包名的轻量占位应用。</string>
+    <string name="stealth_mode_rehide_title">临时占位应用已安装</string>
+    <string name="stealth_mode_rehide_description">当前已安装原始包名占位应用。点按“重新隐藏”以卸载占位应用并恢复完整隐藏状态。</string>
+    <string name="stealth_package_name">包名（可选）</string>
+    <string name="stealth_package_name_helper_text">留空时将在包名后附加随机后缀。</string>
+    <string name="stealth_error_invalid_characters">仅允许使用字母、数字和英文句点。</string>
+    <string name="stealth_error_segment_starts_with_number">各分段不能以数字开头。</string>
+    <string name="stealth_error_needs_two_segments">包名必须至少包含两个分段。</string>
+    <string name="stealth_error_ends_with_period">包名不能以英文句点结尾。</string>
+    <string name="stealth_warning_detection">即使已隐藏，部分应用仍可能通过其他方式检测到 Shizuku。</string>
+    <string name="stealth_warning_compatibility">隐藏 Shizuku 后，部分使用 Shizuku 的应用可能会尝试检测 Shizuku 是否已安装而无法正常工作。</string>
+    <string name="stealth_warning_compatibility_2">作为临时解决方案，您可以先取消隐藏 Shizuku，这会安装一个使用原始包名的占位应用；使用完成后可随时重新隐藏。</string>
+    <string name="stealth_warning_compatibility_3">点按复制下方 Kotlin 代码片段并发送给应用开发者，使其在 Shizuku 隐藏时也能正确检测。</string>
+    <string name="stealth_info_reconfigure">安装隐藏版后，您需要重新配对并重新配置 Shizuku。</string>
+    <string name="stealth_info_rish">Rish 用户：请在安装隐藏版后重新导出文件。</string>
+    <string name="stealth_info_intents">Intent 用户：请将您的 Intent 更新为新的包名。</string>
+    <string name="stealth_info_update">使用隐藏版时由于签名不同，后续必须通过应用内更新或重新导出克隆版来升级 Shizuku。</string>
+    <string name="stealth_code_snippet_label">兼容性代码片段</string>
+    <string name="stealth_copy_snippet">复制代码</string>
+    <string name="choose_folder">选择文件夹</string>
+    <string name="stealth_choose_folder_message">请选择用于保存克隆 APK 的文件夹。</string>
+    <string name="stealth_uninstall_required">需要卸载原版</string>
+    <string name="stealth_uninstall_message">系统将提示您卸载当前 Shizuku，之后请安装导出的克隆 APK。</string>
+    <string name="stealth_uninstall">卸载</string>
+    <string name="stealth_cancel_title">取消操作？</string>
+    <string name="stealth_cancel_message">操作正在进行中，确定要离开吗？</string>
+    <string name="stealth_cancel_confirm">离开</string>
+    <string name="success">成功</string>
+    <string name="error">错误</string>
 </resources>

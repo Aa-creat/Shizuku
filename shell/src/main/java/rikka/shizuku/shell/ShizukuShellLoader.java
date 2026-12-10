@@ -50,12 +50,22 @@ public class ShizukuShellLoader {
         }
     };
 
+    private static String getManagerApplicationId() {
+        String managerApplicationId = System.getenv("MANAGER_APPLICATION_ID");
+        if (TextUtils.isEmpty(managerApplicationId) || "MANAGER_PKG".equals(managerApplicationId)) {
+            return BuildConfig.MANAGER_APPLICATION_ID;
+        }
+        return managerApplicationId;
+    }
+
     private static void requestForBinder() throws RemoteException {
         Bundle data = new Bundle();
         data.putBinder("binder", receiverBinder);
 
+        String managerApplicationId = getManagerApplicationId();
+
         Intent intent = new Intent("rikka.shizuku.intent.action.REQUEST_BINDER")
-                .setPackage("moe.shizuku.privileged.api")
+                .setPackage(managerApplicationId)
                 .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                 .putExtra("data", data);
 
@@ -86,6 +96,7 @@ public class ShizukuShellLoader {
 
             Intent activityIntent = Intent.createChooser(
                     new Intent("rikka.shizuku.intent.action.REQUEST_BINDER")
+                            .setPackage(managerApplicationId)
                             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
@@ -168,11 +179,13 @@ public class ShizukuShellLoader {
             System.exit(1);
         }
 
+        String managerApplicationId = getManagerApplicationId();
         handler.postDelayed(() -> abort(
                 String.format(
-                        "Request timeout. The connection between the current app (%1$s) and Shizuku app may be blocked by your system. " +
-                                "Please disable all battery optimization features for both current app (%1$s) and Shizuku app.",
-                        packageName)
+                        "Request timeout. The connection between the current app (%1$s) and Shizuku app (%2$s) may be blocked by your system. " +
+                                "Please disable all battery optimization features for both current app (%1$s) and Shizuku app. " +
+                                "If you are using Shizuku in stealth mode, ensure MANAGER_APPLICATION_ID is set to the Shizuku app package name.",
+                        packageName, managerApplicationId)
         ), 5000);
 
         Looper.loop();

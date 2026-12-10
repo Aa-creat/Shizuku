@@ -129,11 +129,17 @@ With %1$s, in any terminal app, you can connect to and interact with the shell r
     <string name="settings_auto_pairing_summary">Automatically capture pairing code from notification</string>
     <string name="auto_pairing_notification_access_tooltip">Auto-pairing requires Notification Access to capture the pairing code from system settings.</string>
     <string name="settings_watchdog_adb">ADB/TCP watchdog</string>
-    <string name="settings_watchdog_adb_summary">Monitor Shizuku after ADB/TCP start and automatically restart it up to 5 times if the service is killed</string>
+    <string name="settings_watchdog_adb_summary">Monitor Shizuku after start and automatically restart it if the service stops unexpectedly</string>
     <string name="settings_adb_root">ADB root (rooted debugging)</string>
     <string name="settings_adb_root_summary">Operating Systems based on the userdebug builds, Shizuku can have rooted debugging to start at boot.</string>
+    <string name="settings_tcp_mode">TCP mode</string>
+    <string name="settings_tcp_mode_summary">Switch adbd to listen on TCP port after starting via wireless debugging so Shizuku can reconnect without Wi-Fi</string>
     <string name="settings_tcpip_port">TCP/IP port</string>
-    <string name="settings_tcpip_port_summary">After starting via wireless debugging, change the TCP/IP listening port of adbd.\nClick Edit. If left blank, it will be considered disabled.</string>
+    <string name="settings_tcpip_port_summary">After starting via wireless debugging, change the TCP/IP listening port of adbd.\nLeave blank to reset to default (5555).</string>
+    <string name="settings_tcpip_port_summary_current">Current port: %1$d</string>
+    <string name="settings_tcpip_port_default">5555 (default)</string>
+    <string name="settings_auto_disable_usb_debugging">Auto-disable USB debugging</string>
+    <string name="settings_auto_disable_usb_debugging_summary">Automatically disable USB debugging when Shizuku is stopped manually. Requires WRITE_SECURE_SETTINGS permission.</string>
     <string name="settings_use_system_color">Use system theme color</string>
 
     <!-- Wireless Boot -->
@@ -256,4 +262,81 @@ With %1$s, in any terminal app, you can connect to and interact with the shell r
     <!-- Developer Options Navigation -->
     <string name="dialog_developer_options_required_title">Developer options disabled</string>
     <string name="dialog_developer_options_required_message">Please enable Developer options in system settings first, then turn on Wireless debugging.</string>
+
+    <!-- Watchdog & Auth Notifications -->
+    <string name="watchdog_turn_off">Turn off</string>
+    <string name="notification_channel_watchdog_crash">Watchdog crash alerts</string>
+    <string name="watchdog_shizuku_crashed_title">Shizuku stopped unexpectedly</string>
+    <string name="watchdog_shizuku_crashed_text">Watchdog is attempting to restart Shizuku automatically.</string>
+    <string name="watchdog_shizuku_crashed_action_turn_off_alerts">Turn off alerts</string>
+    <string name="notification_channel_auth_errors">Authentication errors</string>
+    <string name="notification_auth_missing_title">Authorization token missing</string>
+    <string name="notification_auth_missing_message">This broadcast is missing the required \"auth\" token extra.</string>
+    <string name="notification_auth_invalid_title">Invalid authorization token</string>
+    <string name="notification_auth_invalid_message">The provided \"auth\" token does not match Shizuku\'s configured token.</string>
+
+    <!-- Automation -->
+    <string name="home_automation_title">Automation</string>
+    <string name="home_automation_description">Start or stop Shizuku from automation apps using authenticated broadcasts</string>
+    <string name="home_automation_dialog_description">Configure an automation app (such as Tasker or MacroDroid) to send an authenticated broadcast to control Shizuku.</string>
+    <string name="home_automation_action_start">Start</string>
+    <string name="home_automation_action_stop">Stop</string>
+    <string name="home_automation_field_action">Action</string>
+    <string name="home_automation_field_package">Package</string>
+    <string name="home_automation_field_target">Target</string>
+    <string name="home_automation_target_value" translatable="false">Broadcast Receiver</string>
+    <string name="home_automation_field_extra">Extra (auth)</string>
+    <string name="home_automation_extra_helper">Extra key: auth</string>
+    <string name="home_automation_copy">Copy</string>
+    <string name="home_automation_regenerate_token">Regenerate token</string>
+    <string name="home_automation_regenerate_token_title">Regenerate token?</string>
+    <string name="home_automation_regenerate_token_message">Existing automation workflows using the current token will stop working until updated.</string>
+    <string name="home_automation_regenerate_token_confirm">Regenerate</string>
+
+    <!-- Home Blocking Dialogs -->
+    <string name="home_dialog_reboot_required_title">Reboot required</string>
+    <string name="home_dialog_reboot_required_message">The system has not finished updating Shizuku\'s permission definitions. Please reboot your device and open Shizuku again.</string>
+    <string name="home_dialog_duplicate_app_detected_title">Duplicate Shizuku detected</string>
+    <string name="home_dialog_duplicate_app_detected_message">Another Shizuku installation is still present on this device and owns the Shizuku permission. Please uninstall the other version and try again.</string>
+    <string name="home_dialog_button_exit">Exit</string>
+
+    <!-- Stealth Mode -->
+    <string name="home_stealth_title">Hide Shizuku from other apps</string>
+    <string name="home_stealth_description">Clone Shizuku with another package name to hide it from apps</string>
+    <string name="stealth_hide">Hide</string>
+    <string name="stealth_unhide">Unhide</string>
+    <string name="stealth_rehide">Rehide</string>
+    <string name="stealth_working">Working…</string>
+    <string name="stealth_mode_hide_title">Hide Shizuku</string>
+    <string name="stealth_mode_hide_description">Generate and export a cloned Shizuku APK with a custom or randomized package name, then uninstall the original app and install the clone.</string>
+    <string name="stealth_mode_unhide_title">Shizuku is currently hidden</string>
+    <string name="stealth_mode_unhide_description">If an app fails to detect Shizuku while hidden, you can temporarily install a lightweight stub with the original package name.</string>
+    <string name="stealth_mode_rehide_title">Temporary stub is installed</string>
+    <string name="stealth_mode_rehide_description">The original package name stub is currently installed. Tap Rehide to uninstall the stub and restore full stealth mode.</string>
+    <string name="stealth_package_name">Package name (optional)</string>
+    <string name="stealth_package_name_helper_text">If left empty, a random suffix will be added to the package name.</string>
+    <string name="stealth_error_invalid_characters">Only letters, numbers, and periods are allowed.</string>
+    <string name="stealth_error_segment_starts_with_number">Segments cannot start with a number.</string>
+    <string name="stealth_error_needs_two_segments">Package name must have at least two segments.</string>
+    <string name="stealth_error_ends_with_period">Package name cannot end with a period.</string>
+    <string name="stealth_warning_detection">Some apps may still be able to detect Shizuku even when hidden.</string>
+    <string name="stealth_warning_compatibility">Some apps that use Shizuku may not work when Shizuku is hidden because they try to detect if Shizuku is installed.</string>
+    <string name="stealth_warning_compatibility_2">As a workaround, you can temporarily unhide Shizuku, which installs a stub with the original package name. When you are finished, you can re-hide Shizuku.</string>
+    <string name="stealth_warning_compatibility_3">Tap to copy the Kotlin snippet below and share it with app developers so their Shizuku check works even when hidden.</string>
+    <string name="stealth_info_reconfigure">You will need to re-pair and re-configure Shizuku after installing the hidden version.</string>
+    <string name="stealth_info_rish">Rish users: re-export the files after installing the hidden version.</string>
+    <string name="stealth_info_intents">Intent users: update your intents with the new package name.</string>
+    <string name="stealth_info_update">You must update Shizuku through the app when using the hidden version because it has a different signature.</string>
+    <string name="stealth_code_snippet_label">Compatibility snippet</string>
+    <string name="stealth_copy_snippet">Copy code</string>
+    <string name="choose_folder">Choose folder</string>
+    <string name="stealth_choose_folder_message">Choose a folder where the cloned APK will be saved.</string>
+    <string name="stealth_uninstall_required">Uninstall required</string>
+    <string name="stealth_uninstall_message">The system will now prompt you to uninstall Shizuku. Then, install the exported clone APK.</string>
+    <string name="stealth_uninstall">Uninstall</string>
+    <string name="stealth_cancel_title">Cancel operation?</string>
+    <string name="stealth_cancel_message">An operation is currently in progress. Are you sure you want to leave?</string>
+    <string name="stealth_cancel_confirm">Leave</string>
+    <string name="success">Success</string>
+    <string name="error">Error</string>
 </resources>

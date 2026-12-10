@@ -59,3 +59,7 @@
 -repackageclasses rikka.shizuku
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+-keep public interface android.util.AttributeSet { *; }
+-keep public interface android.content.res.XmlResourceParser { *; }
+-keep public interface org.xmlpull.v1.** { *; }

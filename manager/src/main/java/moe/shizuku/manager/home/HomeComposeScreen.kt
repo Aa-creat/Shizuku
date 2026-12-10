@@ -1,7 +1,9 @@
-﻿package moe.shizuku.manager.home
+package moe.shizuku.manager.home
 
 import android.content.Intent
 import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,16 +20,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
@@ -41,11 +49,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -60,20 +71,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
+import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.Helps
 import moe.shizuku.manager.R
+import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.model.ServiceStatus
 import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.ui.theme.ShizukuComposeTheme
 import moe.shizuku.manager.utils.EnvironmentUtils
 import moe.shizuku.manager.utils.UserHandleCompat
+import rikka.core.util.ClipboardUtils
 import rikka.html.text.HtmlCompat
-import androidx.core.net.toUri
 
 @Composable
 fun HomeComposeScreen(
     status: ServiceStatus?,
     grantedCount: Int?,
+    shouldShowRebootDialog: Boolean = false,
+    shouldShowUninstallDialog: Boolean = false,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onStopService: () -> Unit,
@@ -87,12 +104,16 @@ fun HomeComposeScreen(
     onCopyAdbCommand: () -> Unit,
     onSendAdbCommand: () -> Unit,
     onOpenAdbPermissionHelp: () -> Unit,
-    onOpenLearnMore: () -> Unit
+    onOpenStealth: () -> Unit,
+    onOpenLearnMore: () -> Unit,
+    onExitApp: () -> Unit
 ) {
     ShizukuComposeTheme {
         HomeScreenContent(
             status = status,
             grantedCount = grantedCount,
+            shouldShowRebootDialog = shouldShowRebootDialog,
+            shouldShowUninstallDialog = shouldShowUninstallDialog,
             onNavigateBack = onNavigateBack,
             onOpenSettings = onOpenSettings,
             onStopService = onStopService,
@@ -106,7 +127,9 @@ fun HomeComposeScreen(
             onCopyAdbCommand = onCopyAdbCommand,
             onSendAdbCommand = onSendAdbCommand,
             onOpenAdbPermissionHelp = onOpenAdbPermissionHelp,
-            onOpenLearnMore = onOpenLearnMore
+            onOpenStealth = onOpenStealth,
+            onOpenLearnMore = onOpenLearnMore,
+            onExitApp = onExitApp
         )
     }
 }
@@ -116,6 +139,8 @@ fun HomeComposeScreen(
 private fun HomeScreenContent(
     status: ServiceStatus?,
     grantedCount: Int?,
+    shouldShowRebootDialog: Boolean,
+    shouldShowUninstallDialog: Boolean,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onStopService: () -> Unit,
@@ -129,7 +154,9 @@ private fun HomeScreenContent(
     onCopyAdbCommand: () -> Unit,
     onSendAdbCommand: () -> Unit,
     onOpenAdbPermissionHelp: () -> Unit,
-    onOpenLearnMore: () -> Unit
+    onOpenStealth: () -> Unit,
+    onOpenLearnMore: () -> Unit,
+    onExitApp: () -> Unit
 ) {
     val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -152,6 +179,8 @@ private fun HomeScreenContent(
         onPairWireless = onPairWireless,
         onStartWirelessAdb = onStartWirelessAdb,
         onOpenAdbPermissionHelp = onOpenAdbPermissionHelp,
+        onOpenAutomation = { dialog = HomeDialog.Automation },
+        onOpenStealth = onOpenStealth,
         onOpenLearnMore = onOpenLearnMore
     )
 
@@ -214,7 +243,7 @@ private fun HomeScreenContent(
         }
     }
 
-    when (val state = dialog) {
+    when (dialog) {
         HomeDialog.About -> {
             AlertDialog(
                 onDismissRequest = { dialog = null },
@@ -230,7 +259,7 @@ private fun HomeScreenContent(
                         Text(text = versionName)
                         LinkRow(
                             label = plainText(context.getString(R.string.about_view_source_code, "GitHub")),
-                            url = "https://github.com/Nk-Be/Shizuku"
+                            url = "https://github.com/Aa-creat/Shizuku"
                         )
                         LinkRow(
                             label = plainText(context.getString(R.string.about_follow_channel, "t.me/np_nbcn")),
@@ -298,8 +327,201 @@ private fun HomeScreenContent(
             )
         }
 
+        HomeDialog.Automation -> {
+            AutomationDialog(onDismiss = { dialog = null })
+        }
+
         null -> Unit
     }
+
+    if (shouldShowRebootDialog) {
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {
+                TextButton(onClick = onExitApp) {
+                    Text(stringResource(R.string.home_dialog_button_exit))
+                }
+            },
+            title = { Text(stringResource(R.string.home_dialog_reboot_required_title)) },
+            text = { Text(stringResource(R.string.home_dialog_reboot_required_message)) },
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge
+        )
+    } else if (shouldShowUninstallDialog) {
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {
+                TextButton(onClick = onExitApp) {
+                    Text(stringResource(R.string.home_dialog_button_exit))
+                }
+            },
+            title = { Text(stringResource(R.string.home_dialog_duplicate_app_detected_title)) },
+            text = { Text(stringResource(R.string.home_dialog_duplicate_app_detected_message)) },
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AutomationDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var isStartAction by remember { mutableStateOf(true) }
+    var authToken by remember { mutableStateOf(ShizukuSettings.getAuthToken()) }
+    var showRegenerateConfirm by remember { mutableStateOf(false) }
+
+    val actionLabel = stringResource(R.string.home_automation_field_action)
+    val packageLabel = stringResource(R.string.home_automation_field_package)
+    val targetLabel = stringResource(R.string.home_automation_field_target)
+    val extraLabel = stringResource(R.string.home_automation_field_extra)
+
+    val actionValue = if (isStartAction) {
+        "${BuildConfig.APPLICATION_ID}.START"
+    } else {
+        "${BuildConfig.APPLICATION_ID}.STOP"
+    }
+    val packageValue = context.packageName
+    val targetValue = stringResource(R.string.home_automation_target_value)
+
+    fun copyValue(label: String, value: String) {
+        if (ClipboardUtils.put(context, value) && Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.toast_copied_to_clipboard, label),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.ok))
+            }
+        },
+        title = { Text(stringResource(R.string.home_automation_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.home_automation_dialog_description),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = isStartAction,
+                        onClick = { isStartAction = true },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                    ) {
+                        Text(stringResource(R.string.home_automation_action_start))
+                    }
+                    SegmentedButton(
+                        selected = !isStartAction,
+                        onClick = { isStartAction = false },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                    ) {
+                        Text(stringResource(R.string.home_automation_action_stop))
+                    }
+                }
+                AutomationReadOnlyField(
+                    label = actionLabel,
+                    value = actionValue,
+                    onCopy = { copyValue(actionLabel, actionValue) }
+                )
+                AutomationReadOnlyField(
+                    label = packageLabel,
+                    value = packageValue,
+                    onCopy = { copyValue(packageLabel, packageValue) }
+                )
+                AutomationReadOnlyField(
+                    label = targetLabel,
+                    value = targetValue,
+                    onCopy = { copyValue(targetLabel, targetValue) }
+                )
+                AutomationReadOnlyField(
+                    label = extraLabel,
+                    value = authToken,
+                    supportingText = stringResource(R.string.home_automation_extra_helper),
+                    onCopy = { copyValue(extraLabel, authToken) },
+                    onRegenerate = { showRegenerateConfirm = true }
+                )
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.extraLarge
+    )
+
+    if (showRegenerateConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRegenerateConfirm = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        authToken = ShizukuSettings.generateAuthToken()
+                        showRegenerateConfirm = false
+                    }
+                ) {
+                    Text(stringResource(R.string.home_automation_regenerate_token_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRegenerateConfirm = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+            title = { Text(stringResource(R.string.home_automation_regenerate_token_title)) },
+            text = { Text(stringResource(R.string.home_automation_regenerate_token_message)) },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.extraLarge
+        )
+    }
+}
+
+@Composable
+private fun AutomationReadOnlyField(
+    label: String,
+    value: String,
+    supportingText: String? = null,
+    onCopy: () -> Unit,
+    onRegenerate: (() -> Unit)? = null
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = {},
+        readOnly = true,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        supportingText = supportingText?.let { text ->
+            { Text(text) }
+        },
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onRegenerate != null) {
+                    IconButton(onClick = onRegenerate) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.home_automation_regenerate_token)
+                        )
+                    }
+                }
+                IconButton(onClick = onCopy) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = stringResource(R.string.home_automation_copy)
+                    )
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -323,7 +545,8 @@ private fun LinkRow(label: String, url: String) {
 private enum class HomeDialog {
     About,
     Stop,
-    AdbCommand
+    AdbCommand,
+    Automation
 }
 
 private fun buildHomeItems(
@@ -339,6 +562,8 @@ private fun buildHomeItems(
     onPairWireless: () -> Unit,
     onStartWirelessAdb: () -> Unit,
     onOpenAdbPermissionHelp: () -> Unit,
+    onOpenAutomation: () -> Unit,
+    onOpenStealth: () -> Unit,
     onOpenLearnMore: () -> Unit
 ): List<HomeUiItem> {
     val resolvedStatus = status ?: ServiceStatus()
@@ -412,10 +637,11 @@ private fun buildHomeItems(
             items += rootItem(context, running, rootRestart, onStartRoot, onRestartRoot)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || EnvironmentUtils.getAdbTcpPort() > 0) {
+        val tlsSupported = EnvironmentUtils.isTlsSupported(context)
+        if (tlsSupported || EnvironmentUtils.getAdbTcpPort() > 0) {
             items += HomeUiItem.Action(
                 title = context.getString(R.string.home_wireless_adb_title),
-                summary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                summary = if (tlsSupported) {
                     plainText(context.getString(R.string.home_wireless_adb_description))
                 } else {
                     plainText(context.getString(R.string.home_wireless_adb_description_pre_11))
@@ -423,11 +649,11 @@ private fun buildHomeItems(
                 icon = Icons.Outlined.Wifi,
                 enabled = true,
                 primaryActionLabel = context.getString(R.string.home_root_button_start),
-                secondaryActionLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) context.getString(R.string.adb_pairing) else null,
-                tertiaryActionLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) context.getString(R.string.home_wireless_adb_view_guide_button) else null,
+                secondaryActionLabel = if (tlsSupported) context.getString(R.string.adb_pairing) else null,
+                tertiaryActionLabel = if (tlsSupported) context.getString(R.string.home_wireless_adb_view_guide_button) else null,
                 onPrimaryAction = onStartWirelessAdb,
-                onSecondaryAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) onPairWireless else null,
-                onTertiaryAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) onOpenWirelessGuide else null
+                onSecondaryAction = if (tlsSupported) onPairWireless else null,
+                onTertiaryAction = if (tlsSupported) onOpenWirelessGuide else null
             )
         }
 
@@ -443,6 +669,24 @@ private fun buildHomeItems(
         if (!root) {
             items += rootItem(context, running, rootRestart, onStartRoot, onRestartRoot)
         }
+    }
+
+    items += HomeUiItem.Action(
+        title = context.getString(R.string.home_automation_title),
+        summary = context.getString(R.string.home_automation_description),
+        icon = Icons.Outlined.Bolt,
+        enabled = true,
+        onClick = onOpenAutomation
+    )
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        items += HomeUiItem.Action(
+            title = context.getString(R.string.home_stealth_title),
+            summary = context.getString(R.string.home_stealth_description),
+            icon = Icons.Outlined.VisibilityOff,
+            enabled = true,
+            onClick = onOpenStealth
+        )
     }
 
     items += HomeUiItem.Action(

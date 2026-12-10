@@ -1,30 +1,32 @@
 package moe.shizuku.manager.tile
 
+import android.Manifest.permission.WRITE_SECURE_SETTINGS
 import android.app.PendingIntent
-import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import android.util.Log
 import android.view.ContextThemeWrapper
 import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
-import moe.shizuku.manager.adb.AdbWirelessHelper
 import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import moe.shizuku.manager.receiver.WirelessBootStartWorker
 import moe.shizuku.manager.settings.SettingsActivity
 import moe.shizuku.manager.starter.SelfStarterService
 import moe.shizuku.manager.utils.EnvironmentUtils
 import moe.shizuku.manager.utils.SettingsPage
-import moe.shizuku.manager.watchdog.WatchdogService
+import moe.shizuku.manager.utils.ShizukuStateMachine
 import rikka.shizuku.Shizuku
 
 @RequiresApi(Build.VERSION_CODES.N)
@@ -55,7 +57,7 @@ class ShizukuTileService : TileService() {
 
     private fun updateTileState() {
         val tile = qsTile ?: return
-        val isRunning = Shizuku.pingBinder()
+        val isRunning = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
         tile.state = if (isRunning) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = getString(R.string.tile_title)
@@ -77,7 +79,7 @@ class ShizukuTileService : TileService() {
     }
 
     private fun handleClick() {
-        if (Shizuku.pingBinder()) {
+        if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
             showActionDialog()
         } else {
             startServiceFlow()
@@ -124,58 +126,105 @@ class ShizukuTileService : TileService() {
     }
 
     private fun stopService() {
-        if (!Shizuku.pingBinder()) return
-        WatchdogService.stop(this)
+        if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return
+        ShizukuSettings.setUserStopped(true)
+        ShizukuStateMachine.set(ShizukuStateMachine.State.STOPPING)
+        WirelessBootStartWorker.cancel(this)
         try {
             Shizuku.exit()
         } catch (_: Throwable) {
+            ShizukuStateMachine.update()
         }
         mainHandler.postDelayed({ updateTileState() }, 500)
         Toast.makeText(this, R.string.tile_service_stopped_toast, Toast.LENGTH_SHORT).show()
     }
 
     private fun restartService() {
+        ShizukuSettings.setUserStopped(false)
         Toast.makeText(this, R.string.tile_service_starting_toast, Toast.LENGTH_SHORT).show()
-        val isRoot = ShizukuSettings.getLastLaunchMode() == ShizukuSettings.LaunchMethod.ROOT && EnvironmentUtils.isRooted()
+        val isRoot =
+            ShizukuSettings.getLastLaunchMode() == ShizukuSettings.LaunchMethod.ROOT && EnvironmentUtils.isRooted()
         if (isRoot) {
             ShizukuReceiverStarter.start(this, forceStart = true)
             mainHandler.postDelayed({ updateTileState() }, 1500)
         } else {
+            val port = EnvironmentUtils.getAdbTcpPort()
             val starterIntent = Intent(this, SelfStarterService::class.java).apply {
                 putExtra(SelfStarterService.EXTRA_FORCE_RESTART, true)
                 putExtra(SelfStarterService.EXTRA_AUTO_ENABLE_WIRELESS_DEBUGGING, true)
             }
-            ContextCompat.startForegroundService(this, starterIntent)
+            val fgsStarted = runCatching {
+                ContextCompat.startForegroundService(this, starterIntent)
+            }.isSuccess
 
-            val port = AdbWirelessHelper().getStartableAdbPort()
-            if (port == null || port !in 1..65535) {
-                openWirelessSettings()
+            if (!fgsStarted) {
+                Log.w(
+                    AppConstants.TAG,
+                    "Failed to start SelfStarterService from tile restart, falling back to WirelessBootStartWorker"
+                )
+                runCatching {
+                    if (Shizuku.pingBinder()) {
+                        ShizukuStateMachine.set(ShizukuStateMachine.State.STOPPING)
+                        Shizuku.exit()
+                    }
+                }
+                WirelessBootStartWorker.enqueue(this)
+            }
+
+            if (port !in 1..65535) {
+                openWirelessSettingsIfNeeded(fgsStarted)
             }
         }
     }
 
     private fun startServiceFlow() {
-        val isRoot = ShizukuSettings.getLastLaunchMode() == ShizukuSettings.LaunchMethod.ROOT && EnvironmentUtils.isRooted()
+        ShizukuSettings.setUserStopped(false)
+        val isRoot =
+            ShizukuSettings.getLastLaunchMode() == ShizukuSettings.LaunchMethod.ROOT && EnvironmentUtils.isRooted()
         if (isRoot) {
             Toast.makeText(this, R.string.tile_service_starting_toast, Toast.LENGTH_SHORT).show()
             ShizukuReceiverStarter.start(this, forceStart = false)
             mainHandler.postDelayed({ updateTileState() }, 1500)
         } else {
-            val port = AdbWirelessHelper().getStartableAdbPort()
-            if (port != null && port in 1..65535) {
+            val port = EnvironmentUtils.getAdbTcpPort()
+            if (port in 1..65535) {
                 Toast.makeText(this, R.string.tile_service_starting_toast, Toast.LENGTH_SHORT).show()
                 WirelessBootStartWorker.enqueue(this)
             } else {
-                // Background starter listens for mDNS
                 val starterIntent = Intent(this, SelfStarterService::class.java).apply {
                     putExtra(SelfStarterService.EXTRA_AUTO_ENABLE_WIRELESS_DEBUGGING, true)
                 }
-                ContextCompat.startForegroundService(this, starterIntent)
+                val fgsStarted = runCatching {
+                    ContextCompat.startForegroundService(this, starterIntent)
+                }.isSuccess
 
-                // Direct jump to wireless settings
-                openWirelessSettings()
+                if (!fgsStarted) {
+                    Log.w(
+                        AppConstants.TAG,
+                        "Failed to start SelfStarterService from tile start, falling back to WirelessBootStartWorker"
+                    )
+                    WirelessBootStartWorker.enqueue(this)
+                }
+
+                openWirelessSettingsIfNeeded(fgsStarted)
             }
         }
+    }
+
+    private fun openWirelessSettingsIfNeeded(fgsStarted: Boolean) {
+        val wirelessEnabled = runCatching {
+            Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
+        }.getOrDefault(false)
+        if (wirelessEnabled && fgsStarted) {
+            Toast.makeText(this, R.string.tile_service_starting_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val hasSecurePermission = checkSelfPermission(WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+        if (hasSecurePermission && fgsStarted && Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            Toast.makeText(this, R.string.tile_service_starting_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        openWirelessSettings()
     }
 
     private fun openWirelessSettings() {
@@ -193,17 +242,21 @@ class ShizukuTileService : TileService() {
     }
 
     private fun startActivityAndCollapseCompat(intent: Intent) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            startActivityAndCollapse(pendingIntent)
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val pendingIntent = PendingIntent.getActivity(
+                    this,
+                    0,
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                startActivityAndCollapse(pendingIntent)
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(intent)
+            }
+        }.onFailure {
+            Log.w(AppConstants.TAG, "Failed to launch activity from tile", it)
         }
     }
 }

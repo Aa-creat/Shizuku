@@ -2,13 +2,11 @@ package moe.shizuku.manager.home
 
 import android.Manifest.permission.WRITE_SECURE_SETTINGS
 import android.app.NotificationManager
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AlertDialog
@@ -17,23 +15,26 @@ import androidx.compose.runtime.livedata.observeAsState
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.Observer
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.Helps
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.AdbMdns
 import moe.shizuku.manager.adb.AdbMdnsResult
 import moe.shizuku.manager.adb.AdbPairingService
+import moe.shizuku.manager.adb.AdbStarter
 import moe.shizuku.manager.adb.AdbWirelessHelper
 import moe.shizuku.manager.app.AppActivity
 import moe.shizuku.manager.management.AppsManagementActivity
 import moe.shizuku.manager.management.appsViewModel
+import moe.shizuku.manager.receiver.WirelessBootStartWorker
 import moe.shizuku.manager.settings.SettingsActivity
 import moe.shizuku.manager.shell.ShellTutorialActivity
 import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.starter.StarterActivity
+import moe.shizuku.manager.stealth.StealthTutorialActivity
 import moe.shizuku.manager.utils.CustomTabsHelper
 import moe.shizuku.manager.utils.EnvironmentUtils
 import moe.shizuku.manager.utils.SettingsPage
+import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.watchdog.WatchdogService
 import rikka.core.util.ClipboardUtils
 import rikka.lifecycle.Status
@@ -66,7 +67,11 @@ abstract class HomeActivity : AppActivity() {
         homeModel.serviceStatus.observe(this) {
             if (it.status == Status.SUCCESS) {
                 val status = it.data ?: return@observe
-                ShizukuSettings.setLastLaunchMode(if (status.uid == 0) ShizukuSettings.LaunchMethod.ROOT else ShizukuSettings.LaunchMethod.ADB)
+                if (status.isRunning) {
+                    ShizukuSettings.setLastLaunchMode(
+                        if (status.uid == 0) ShizukuSettings.LaunchMethod.ROOT else ShizukuSettings.LaunchMethod.ADB
+                    )
+                }
             }
         }
         appsModel.grantedCount.observe(this) { }
@@ -74,9 +79,13 @@ abstract class HomeActivity : AppActivity() {
         setContent {
             val serviceStatus by homeModel.serviceStatus.observeAsState()
             val grantedCount by appsModel.grantedCount.observeAsState()
+            val shouldShowRebootDialog by homeModel.shouldShowRebootDialog.observeAsState(false)
+            val shouldShowUninstallDialog by homeModel.shouldShowUninstallDialog.observeAsState(false)
             HomeComposeScreen(
                 status = serviceStatus?.data,
                 grantedCount = grantedCount?.data,
+                shouldShowRebootDialog = shouldShowRebootDialog,
+                shouldShowUninstallDialog = shouldShowUninstallDialog,
                 onNavigateBack = { finish() },
                 onOpenSettings = {
                     startActivity(Intent(this, SettingsActivity::class.java))
@@ -94,39 +103,26 @@ abstract class HomeActivity : AppActivity() {
                     CustomTabsHelper.launchUrlOrCopy(this, Helps.ADB_ANDROID11.get())
                 },
                 onPairWireless = {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         startActivity(Intent(this, moe.shizuku.manager.adb.AdbPairingTutorialActivity::class.java))
                     }
                 },
                 onStartWirelessAdb = {
-                    val adbWirelessHelper = AdbWirelessHelper()
-                    val customPort = adbWirelessHelper.getConfiguredTcpipPort() ?: -1
-                    val systemPort = EnvironmentUtils.getAdbTcpPort()
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        if (systemPort in 1..65535) {
-                            startWirelessAdb(systemPort)
-                        } else if (customPort in 1..65535) {
-                            startWirelessAdb(customPort)
-                        } else {
-                            showWirelessAdbDiscoveryDialog()
-                        }
-                    } else {
-                        val port = if (systemPort > 0) systemPort else customPort
-                        if (port > 0) {
-                            startWirelessAdb(port)
-                        } else {
-                            showWirelessAdbNotEnabledDialog()
-                        }
-                    }
+                    startWirelessAdbOrDiscover()
                 },
                 onCopyAdbCommand = { copyAdbCommand() },
                 onSendAdbCommand = { sendAdbCommand() },
                 onOpenAdbPermissionHelp = {
                     CustomTabsHelper.launchUrlOrCopy(this, Helps.ADB_PERMISSION.get())
                 },
+                onOpenStealth = {
+                    startActivity(Intent(this, StealthTutorialActivity::class.java))
+                },
                 onOpenLearnMore = {
                     CustomTabsHelper.launchUrlOrCopy(this, Helps.HOME.get())
+                },
+                onExitApp = {
+                    finishAffinity()
                 }
             )
         }
@@ -138,6 +134,9 @@ abstract class HomeActivity : AppActivity() {
     override fun onResume() {
         super.onResume()
         checkServerStatus()
+        if (ShizukuSettings.isWatchdogEnabled() && !WatchdogService.isRunning()) {
+            WatchdogService.start(this)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -149,18 +148,18 @@ abstract class HomeActivity : AppActivity() {
         if (intent?.getBooleanExtra(EXTRA_START_SERVICE_VIA_WADB, false) == true) {
             val nm = getSystemService(NotificationManager::class.java)
             nm.cancel(AdbPairingService.NOTIFICATION_ID)
+            startWirelessAdbOrDiscover()
+        }
+    }
 
-            val adbWirelessHelper = AdbWirelessHelper()
-            val customPort = adbWirelessHelper.getConfiguredTcpipPort() ?: -1
-            val systemPort = EnvironmentUtils.getAdbTcpPort()
-
-            if (systemPort in 1..65535) {
-                startWirelessAdb(systemPort)
-            } else if (customPort in 1..65535) {
-                startWirelessAdb(customPort)
-            } else {
-                showWirelessAdbDiscoveryDialog()
-            }
+    private fun startWirelessAdbOrDiscover() {
+        val systemPort = EnvironmentUtils.getAdbTcpPort()
+        if (systemPort in 1..65535) {
+            startWirelessAdb(systemPort)
+        } else if (EnvironmentUtils.isTlsSupported(this)) {
+            showWirelessAdbDiscoveryDialog()
+        } else {
+            showWirelessAdbNotEnabledDialog()
         }
     }
 
@@ -176,10 +175,13 @@ abstract class HomeActivity : AppActivity() {
 
     private fun stopService() {
         if (!Shizuku.pingBinder()) return
-        WatchdogService.stop(this)
+        ShizukuSettings.setUserStopped(true)
+        ShizukuStateMachine.set(ShizukuStateMachine.State.STOPPING)
+        WirelessBootStartWorker.cancel(this)
         try {
             Shizuku.exit()
         } catch (_: Throwable) {
+            ShizukuStateMachine.update()
         }
     }
 
@@ -257,20 +259,19 @@ abstract class HomeActivity : AppActivity() {
             adbMdns.start()
             discoveredTarget.observe(this, observer)
             if (checkSelfPermission(WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
-                runCatching {
-                    Settings.Global.putInt(contentResolver, "adb_wifi_enabled", 1)
-                    Settings.Global.putInt(contentResolver, Settings.Global.ADB_ENABLED, 1)
-                    Settings.Global.putLong(contentResolver, "adb_allowed_connection_time", 0L)
-                }.onFailure {
-                    Log.w(AppConstants.TAG, "Failed to enable wireless debugging via secure settings (requires MANAGE_DEBUGGING on Android 15+)", it)
-                }
+                AdbStarter.putGlobalIntIfChanged(contentResolver, "adb_wifi_enabled", 1)
+                AdbStarter.putGlobalIntIfChanged(contentResolver, Settings.Global.ADB_ENABLED, 1)
+                AdbStarter.putGlobalLongIfChanged(contentResolver, "adb_allowed_connection_time", 0L)
             }
             adbDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 openDevelopmentSettings()
             }
             adbDialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
                 adbDialog.dismiss()
-                startWirelessAdb(EnvironmentUtils.getAdbTcpPort())
+                val port = EnvironmentUtils.getAdbTcpPort()
+                if (port in 1..65535) {
+                    startWirelessAdb(port)
+                }
             }
         }
         adbDialog.setOnDismissListener {

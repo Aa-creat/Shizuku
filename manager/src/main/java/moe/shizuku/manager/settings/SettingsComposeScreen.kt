@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeveloperMode
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -52,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -66,21 +68,20 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.compose.ui.text.input.KeyboardType
-import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.ShizukuSettings.AUTO_DISABLE_USB_DEBUGGING
 import moe.shizuku.manager.ShizukuSettings.KEEP_START_ON_BOOT
 import moe.shizuku.manager.ShizukuSettings.KEEP_START_ON_BOOT_WIRELESS
 import moe.shizuku.manager.ShizukuSettings.TCPIP_PORT
+import moe.shizuku.manager.ShizukuSettings.TCP_MODE
 import moe.shizuku.manager.ShizukuSettings.WATCHDOG_ENABLED_ADB
 import moe.shizuku.manager.app.ThemeHelper
-import moe.shizuku.manager.ktx.isComponentEnabled
 import moe.shizuku.manager.ktx.setComponentEnabled
 import moe.shizuku.manager.receiver.BootCompleteReceiver
 import moe.shizuku.manager.ui.theme.ShizukuComposeTheme
 import moe.shizuku.manager.utils.CustomTabsHelper
 import moe.shizuku.manager.utils.EnvironmentUtils
-import moe.shizuku.manager.watchdog.WatchdogService
 import rikka.material.app.LocaleDelegate
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -107,7 +108,8 @@ private fun SettingsScreenContent(
 ) {
     val context = LocalContext.current
     var dialogState by remember { mutableStateOf<SettingsDialogState?>(null) }
-    val model = remember { buildSettingsModel(context) }
+    var modelVersion by remember { mutableIntStateOf(0) }
+    val model = remember(modelVersion) { buildSettingsModel(context) }
     val switchStates = remember { mutableStateMapOf<String, Boolean>() }
     val scope = rememberCoroutineScope()
 
@@ -165,7 +167,7 @@ private fun SettingsScreenContent(
                                     saveBoolean(context, KEEP_START_ON_BOOT, checked)
                                     if (checked) saveBoolean(context, KEEP_START_ON_BOOT_WIRELESS, false)
                                     setBootReceiverEnabled(context, checked || getBoolean(context, KEEP_START_ON_BOOT_WIRELESS))
-                                    recreateAfterAnimation()
+                                    modelVersion++
                                 }
 
                                 KEEP_START_ON_BOOT_WIRELESS -> {
@@ -181,8 +183,7 @@ private fun SettingsScreenContent(
                                         saveBoolean(context, KEEP_START_ON_BOOT_WIRELESS, checked)
                                         if (checked) saveBoolean(context, KEEP_START_ON_BOOT, false)
                                         setBootReceiverEnabled(context, checked || getBoolean(context, KEEP_START_ON_BOOT))
-                                        
-                                        recreateAfterAnimation()
+                                        modelVersion++
                                     }
                                 }
 
@@ -192,22 +193,34 @@ private fun SettingsScreenContent(
                                     } else {
                                         switchStates[ShizukuSettings.AUTO_PAIRING_ENABLED] = checked
                                         saveBoolean(context, ShizukuSettings.AUTO_PAIRING_ENABLED, checked)
+                                        modelVersion++
                                     }
                                 }
 
                                 WATCHDOG_ENABLED_ADB -> {
                                     switchStates[WATCHDOG_ENABLED_ADB] = checked
-                                    saveBoolean(context, WATCHDOG_ENABLED_ADB, checked)
-                                    if (checked) {
-                                        if (ShizukuSettings.getLastLaunchMode() == ShizukuSettings.LaunchMethod.ADB
-                                            && rikka.shizuku.Shizuku.pingBinder()
-                                        ) {
-                                            WatchdogService.start(context)
-                                        }
+                                    ShizukuSettings.setWatchdog(context, checked)
+                                    modelVersion++
+                                }
+
+                                TCP_MODE -> {
+                                    switchStates[TCP_MODE] = checked
+                                    ShizukuSettings.setTcpMode(checked)
+                                    modelVersion++
+                                }
+
+                                AUTO_DISABLE_USB_DEBUGGING -> {
+                                    val hasSecurePermission = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.WRITE_SECURE_SETTINGS
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (checked && !hasSecurePermission) {
+                                        dialogState = SettingsDialogState.WirelessPermission
                                     } else {
-                                        WatchdogService.stop(context)
+                                        switchStates[AUTO_DISABLE_USB_DEBUGGING] = checked
+                                        ShizukuSettings.setAutoDisableUsbDebugging(checked)
+                                        modelVersion++
                                     }
-                                    recreateAfterAnimation()
                                 }
 
                                 ThemeHelper.KEY_BLACK_NIGHT_THEME,
@@ -286,7 +299,7 @@ private fun SettingsScreenContent(
                 onDismissRequest = { dialogState = null },
                 confirmButton = {
                     TextButton(onClick = {
-                        val command = "adb shell pm grant ${BuildConfig.APPLICATION_ID} android.permission.WRITE_SECURE_SETTINGS"
+                        val command = "adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
                         CustomTabsHelper.launchUrlOrCopy(context, "https://shizuku.rikka.app/guide/setup/")
                         dialogState = SettingsDialogState.Command(command)
                     }) {
@@ -367,7 +380,11 @@ private fun SettingsScreenContent(
         }
 
         SettingsDialogState.TcpIpPort -> {
-            var port by remember { mutableStateOf(ShizukuSettings.getPreferences().getString(TCPIP_PORT, "") ?: "") }
+            var port by remember {
+                mutableStateOf(
+                    ShizukuSettings.getPreferences().getString(TCPIP_PORT, "")?.trim().orEmpty()
+                )
+            }
             var errorText by remember { mutableStateOf<String?>(null) }
             AlertDialog(
                 onDismissRequest = { dialogState = null },
@@ -375,9 +392,9 @@ private fun SettingsScreenContent(
                     TextButton(onClick = {
                         val trimmed = port.trim()
                         if (trimmed.isEmpty()) {
-                            ShizukuSettings.getPreferences().edit { putString(TCPIP_PORT, "") }
+                            ShizukuSettings.setTcpPort(null)
                             dialogState = null
-                            onRecreateRequested()
+                            modelVersion++
                             return@TextButton
                         }
                         val value = trimmed.toIntOrNull()
@@ -385,9 +402,9 @@ private fun SettingsScreenContent(
                             errorText = context.getString(R.string.dialog_adb_invalid_port)
                             return@TextButton
                         }
-                        ShizukuSettings.getPreferences().edit { putString(TCPIP_PORT, trimmed) }
+                        ShizukuSettings.setTcpPort(value)
                         dialogState = null
-                        onRecreateRequested()
+                        modelVersion++
                     }) {
                         Text(stringResource(android.R.string.ok))
                     }
@@ -409,7 +426,7 @@ private fun SettingsScreenContent(
                             },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            placeholder = { Text(context.getString(R.string.settings_tcpip_port_disabled)) },
+                            placeholder = { Text(context.getString(R.string.settings_tcpip_port_default)) },
                             isError = errorText != null,
                             supportingText = {
                                 if (errorText != null) {
@@ -462,16 +479,42 @@ private fun buildSettingsModel(context: Context): List<SettingsSection> {
                     checked = preferences.getBoolean(ShizukuSettings.AUTO_PAIRING_ENABLED, false)
                 )
             )
-            add(
-                SettingsItem.SwitchItem(
-                    key = WATCHDOG_ENABLED_ADB,
-                    title = context.getString(R.string.settings_watchdog_adb),
-                    summary = context.getString(R.string.settings_watchdog_adb_summary),
-                    icon = Icons.Outlined.SettingsEthernet,
-                    checked = preferences.getBoolean(WATCHDOG_ENABLED_ADB, false)
-                )
-            )
         }
+        add(
+            SettingsItem.SwitchItem(
+                key = WATCHDOG_ENABLED_ADB,
+                title = context.getString(R.string.settings_watchdog_adb),
+                summary = context.getString(R.string.settings_watchdog_adb_summary),
+                icon = Icons.Outlined.SettingsEthernet,
+                checked = ShizukuSettings.isWatchdogEnabled()
+            )
+        )
+        add(
+            SettingsItem.SwitchItem(
+                key = TCP_MODE,
+                title = context.getString(R.string.settings_tcp_mode),
+                summary = context.getString(R.string.settings_tcp_mode_summary),
+                icon = Icons.Outlined.SettingsEthernet,
+                checked = ShizukuSettings.getTcpMode()
+            )
+        )
+        add(
+            SettingsItem.StaticItem(
+                key = TCPIP_PORT,
+                title = context.getString(R.string.settings_tcpip_port),
+                summary = context.getString(R.string.settings_tcpip_port_summary_current, ShizukuSettings.getTcpPort()),
+                icon = Icons.Outlined.SettingsEthernet
+            )
+        )
+        add(
+            SettingsItem.SwitchItem(
+                key = AUTO_DISABLE_USB_DEBUGGING,
+                title = context.getString(R.string.settings_auto_disable_usb_debugging),
+                summary = context.getString(R.string.settings_auto_disable_usb_debugging_summary),
+                icon = Icons.Outlined.DeveloperMode,
+                checked = ShizukuSettings.getAutoDisableUsbDebugging()
+            )
+        )
         add(
             SettingsItem.StaticItem(
                 key = "battery_optimization",
@@ -482,14 +525,6 @@ private fun buildSettingsModel(context: Context): List<SettingsSection> {
                     context.getString(R.string.settings_battery_optimization_optimized)
                 },
                 icon = Icons.Outlined.PowerSettingsNew
-            )
-        )
-        add(
-            SettingsItem.StaticItem(
-                key = TCPIP_PORT,
-                title = context.getString(R.string.settings_tcpip_port),
-                summary = context.getString(R.string.settings_tcpip_port_summary),
-                icon = Icons.Outlined.SettingsEthernet
             )
         )
     }

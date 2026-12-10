@@ -12,21 +12,27 @@ import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.AdbWirelessHelper
 import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.utils.EnvironmentUtils
+import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.UserHandleCompat
-import moe.shizuku.manager.watchdog.WatchdogService
 import rikka.shizuku.Shizuku
 
 object ShizukuReceiverStarter {
 
     fun start(context: Context, forceStart: Boolean = false) {
-        if (UserHandleCompat.myUserId() > 0 || (Shizuku.pingBinder() && !forceStart)) {
+        if (UserHandleCompat.myUserId() > 0 || (runCatching { Shizuku.pingBinder() }.getOrDefault(false) && !forceStart)) {
             return
         }
 
+        ShizukuSettings.setUserStopped(false)
+
         val lastLaunchMethod = ShizukuSettings.getLastLaunchMode()
         val isRooted = EnvironmentUtils.isRooted()
+        val wirelessBootEnabled = ShizukuSettings.getPreferences()
+            .getBoolean(ShizukuSettings.KEEP_START_ON_BOOT_WIRELESS, false)
 
         if (lastLaunchMethod == ShizukuSettings.LaunchMethod.ROOT && isRooted) {
+            rootStart()
+        } else if (lastLaunchMethod == ShizukuSettings.LaunchMethod.UNKNOWN && isRooted && !wirelessBootEnabled) {
             rootStart()
         } else {
             startWireless(context, force = forceStart)
@@ -34,7 +40,7 @@ object ShizukuReceiverStarter {
     }
 
     fun startOnBoot(context: Context) {
-        if (UserHandleCompat.myUserId() > 0 || Shizuku.pingBinder()) {
+        if (UserHandleCompat.myUserId() > 0 || runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
             return
         }
 
@@ -45,11 +51,13 @@ object ShizukuReceiverStarter {
             preferences.getBoolean(ShizukuSettings.KEEP_START_ON_BOOT_WIRELESS, false)
 
         if (startOnBootRootEnabled) {
+            ShizukuSettings.setUserStopped(false)
             rootStart()
             return
         }
 
         if (startOnBootWirelessEnabled) {
+            ShizukuSettings.setUserStopped(false)
             startWireless(context, requireBootSupport = true)
             return
         }
@@ -62,12 +70,18 @@ object ShizukuReceiverStarter {
         force: Boolean = false,
         requireBootSupport: Boolean = false
     ) {
-        if (UserHandleCompat.myUserId() > 0 || (Shizuku.pingBinder() && !force)) {
+        if (UserHandleCompat.myUserId() > 0 || (runCatching { Shizuku.pingBinder() }.getOrDefault(false) && !force)) {
             BootStartNotifications.dismiss(context)
             return
         }
 
-        if (requireBootSupport && Build.VERSION.SDK_INT < Build.VERSION_CODES.R && !EnvironmentUtils.isTelevision(context)) {
+        ShizukuSettings.setUserStopped(false)
+
+        if (requireBootSupport &&
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+            !EnvironmentUtils.isTelevision(context) &&
+            EnvironmentUtils.getAdbTcpPort() <= 0
+        ) {
             Log.w(AppConstants.TAG, "Wireless boot start requires Android 11 or above")
             BootStartNotifications.showFailure(
                 context,
@@ -92,9 +106,21 @@ object ShizukuReceiverStarter {
     private fun rootStart() {
         if (!Shell.getShell().isRoot) {
             Shell.getCachedShell()?.close()
+            ShizukuStateMachine.update()
             return
         }
 
-        Shell.cmd(Starter.internalCommand).exec()
+        runCatching {
+            ShizukuStateMachine.set(ShizukuStateMachine.State.STARTING)
+            val result = Shell.cmd(Starter.internalCommand).exec()
+            if (result.isSuccess) {
+                ShizukuSettings.setLastLaunchMode(ShizukuSettings.LaunchMethod.ROOT)
+            } else if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+                ShizukuStateMachine.update()
+            }
+        }.onFailure {
+            Log.e(AppConstants.TAG, "Failed to start Shizuku with root", it)
+            ShizukuStateMachine.update()
+        }
     }
 }

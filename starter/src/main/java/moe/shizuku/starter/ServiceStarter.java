@@ -16,6 +16,7 @@ import moe.shizuku.starter.util.IContentProviderCompat;
 import rikka.hidden.compat.ActivityManagerApis;
 import rikka.shizuku.ShizukuApiConstants;
 import rikka.shizuku.server.UserService;
+import rikka.shizuku.starter.BuildConfig;
 
 public class ServiceStarter {
 
@@ -43,19 +44,22 @@ public class ServiceStarter {
 
     private static final String USER_SERVICE_CMD_FORMAT = "(CLASSPATH='%s' %s%s /system/bin " +
             "--nice-name='%s' moe.shizuku.starter.ServiceStarter " +
-            "--token='%s' --package='%s' --class='%s' --uid=%d%s)&";
+            "--token='%s' --package='%s' --class='%s' --uid=%d --manager='%s'%s)&";
 
     // DeathRecipient will automatically be unlinked when all references to the
     // binder is dropped, so we hold the reference here.
     @SuppressWarnings("FieldCanBeLocal")
     private static IBinder shizukuBinder;
 
-    public static String commandForUserService(String appProcess, String managerApkPath, String token, String packageName, String classname, String processNameSuffix, int callingUid, boolean debug) {
+    public static String commandForUserService(String appProcess, String managerApkPath, String token, String packageName, String classname, String processNameSuffix, int callingUid, boolean debug, String managerPackageName) {
         String processName = String.format("%s:%s", packageName, processNameSuffix);
+        String resolvedManagerPackage = (managerPackageName != null && !managerPackageName.isEmpty())
+                ? managerPackageName
+                : BuildConfig.MANAGER_APPLICATION_ID;
         return String.format(Locale.ENGLISH, USER_SERVICE_CMD_FORMAT,
                 managerApkPath, appProcess, debug ? (" " + DEBUG_ARGS) : "",
                 processName,
-                token, packageName, classname, callingUid, debug ? (" " + "--debug-name=" + processName) : "");
+                token, packageName, classname, callingUid, resolvedManagerPackage, debug ? (" " + "--debug-name=" + processName) : "");
     }
 
     private static final int MAX_RETRIES = 50;
@@ -70,6 +74,16 @@ public class ServiceStarter {
         retryCount = 0;
         IBinder service;
         String token;
+
+        for (String arg : args) {
+            if (arg.startsWith("--manager=")) {
+                String manager = arg.substring(10);
+                if (!manager.isEmpty()) {
+                    packageName = manager;
+                }
+                break;
+            }
+        }
 
         UserService.setTag(TAG);
         Pair<IBinder, String> result = UserService.create(args);
@@ -91,7 +105,7 @@ public class ServiceStarter {
     }
 
     private static int retryCount;
-    static String packageName = "moe.shizuku.privileged.api";
+    static String packageName = BuildConfig.MANAGER_APPLICATION_ID;
     static IContentProvider provider = null;
 
     private static void sendBinder(IBinder binder, String token) {

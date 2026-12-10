@@ -3,8 +3,8 @@ package moe.shizuku.manager.authorization
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Parcel
-import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.Manifest
+import moe.shizuku.manager.application
 import moe.shizuku.manager.utils.Logger.LOGGER
 import moe.shizuku.manager.utils.ShizukuSystemApis
 import rikka.shizuku.server.ServerConstants
@@ -19,7 +19,7 @@ object AuthorizationManager {
     private const val MASK_PERMISSION = FLAG_ALLOWED or FLAG_DENIED
 
     private fun isShizukuClientPackage(pi: PackageInfo): Boolean {
-        if (BuildConfig.APPLICATION_ID == pi.packageName) return false
+        if (application.packageName == pi.packageName) return false
         if (pi.applicationInfo?.metaData?.getBoolean("moe.shizuku.client.V3_SUPPORT") != true) return false
         if (pi.requestedPermissions?.contains(Manifest.permission.API_V23) != true) return false
         return true

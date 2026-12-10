@@ -152,6 +152,18 @@ class AdbPairingService : Service() {
         return START_REDELIVER_INTENT
     }
 
+    override fun onTimeout(startId: Int) {
+        Log.w(TAG, "AdbPairingService timed out (startId=$startId), stopping")
+        stopSearch()
+        stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "AdbPairingService timed out (startId=$startId, fgsType=$fgsType), stopping")
+        stopSearch()
+        stopSelf()
+    }
+
     private fun startSearch() {
         if (started) return
         started = true

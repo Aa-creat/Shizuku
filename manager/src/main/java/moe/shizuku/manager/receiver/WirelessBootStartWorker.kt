@@ -2,14 +2,16 @@ package moe.shizuku.manager.receiver
 
 import android.Manifest.permission.WRITE_SECURE_SETTINGS
 import android.app.KeyguardManager
-import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -31,25 +33,20 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
-import moe.shizuku.manager.adb.AdbClient
-import moe.shizuku.manager.adb.AdbKey
-import moe.shizuku.manager.adb.AdbKeyException
 import moe.shizuku.manager.adb.AdbMdns
 import moe.shizuku.manager.adb.AdbMdnsResult
+import moe.shizuku.manager.adb.AdbStarter
 import moe.shizuku.manager.adb.AdbWirelessHelper
-import moe.shizuku.manager.adb.PreferenceAdbKeyStore
 import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.utils.EnvironmentUtils
+import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.UserHandleCompat
+import moe.shizuku.manager.watchdog.WatchdogCheckWorker
 import moe.shizuku.manager.watchdog.WatchdogService
 import rikka.shizuku.Shizuku
-import java.io.EOFException
-import java.net.SocketException
-import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -61,29 +58,48 @@ class WirelessBootStartWorker(
     private val adbWirelessHelper = AdbWirelessHelper()
 
     override suspend fun doWork(): Result {
-        if (UserHandleCompat.myUserId() > 0 || Shizuku.pingBinder()) {
+        if (ShizukuStateMachine.get() == ShizukuStateMachine.State.STOPPING) {
+            var waited = 0L
+            while (waited < 2_000L && runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+                delay(100L)
+                waited += 100L
+            }
+        }
+
+        if (UserHandleCompat.myUserId() > 0 || runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+            ShizukuStateMachine.update()
             UserPresentRestartReceiver.setEnabled(applicationContext, false)
             BootStartNotifications.dismiss(applicationContext)
             return Result.success()
         }
 
-        val startablePort = adbWirelessHelper.getStartableAdbPort()
+        if (ShizukuSettings.isUserStopped()) {
+            UserPresentRestartReceiver.setEnabled(applicationContext, false)
+            BootStartNotifications.dismiss(applicationContext)
+            return Result.success()
+        }
+
+        val activeTcpPort = EnvironmentUtils.getAdbTcpPort()
+        val configuredPort = adbWirelessHelper.getConfiguredTcpipPort()
         val hasSecureSettingsPermission =
             applicationContext.checkSelfPermission(WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+        val wifiRequired = EnvironmentUtils.isWifiRequired()
 
-        if (!hasSecureSettingsPermission && startablePort == null) {
+        if (wifiRequired && !hasSecureSettingsPermission && activeTcpPort !in 1..65535 && configuredPort == null) {
             Log.w(AppConstants.TAG, "Wireless boot worker missing WRITE_SECURE_SETTINGS")
             BootStartNotifications.showPermissionError(applicationContext)
             return Result.failure()
         }
 
-        val keyguardManager =
-            applicationContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        if (keyguardManager.isDeviceLocked || keyguardManager.isKeyguardLocked) {
-            Log.i(AppConstants.TAG, "Wireless boot worker waiting for user unlock")
-            UserPresentRestartReceiver.setEnabled(applicationContext, true)
-            BootStartNotifications.showWaitingForUnlock(applicationContext)
-            return Result.success()
+        if (wifiRequired) {
+            val keyguardManager =
+                applicationContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (keyguardManager != null && (keyguardManager.isDeviceLocked || keyguardManager.isKeyguardLocked)) {
+                Log.i(AppConstants.TAG, "Wireless boot worker waiting for user unlock")
+                UserPresentRestartReceiver.setEnabled(applicationContext, true)
+                BootStartNotifications.showWaitingForUnlock(applicationContext)
+                return Result.success()
+            }
         }
 
         UserPresentRestartReceiver.setEnabled(applicationContext, false)
@@ -93,20 +109,33 @@ class WirelessBootStartWorker(
 
             val cr = applicationContext.contentResolver
             if (hasSecureSettingsPermission) {
-                try {
-                    Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, 1)
-                    Settings.Global.putLong(cr, "adb_allowed_connection_time", 0L)
-                } catch (e: Exception) {
-                    Log.w(AppConstants.TAG, "Failed setting adb_allowed_connection_time", e)
-                }
+                AdbStarter.putGlobalIntIfChanged(cr, Settings.Global.ADB_ENABLED, 1)
+                AdbStarter.putGlobalLongIfChanged(cr, "adb_allowed_connection_time", 0L)
             }
 
-            val target = if (startablePort != null && startablePort in 1..65535) {
-                AdbMdnsResult("127.0.0.1", startablePort)
-            } else {
+            if (activeTcpPort > 0 && !ShizukuSettings.getTcpMode()) {
+                AdbStarter.stopTcp(applicationContext, activeTcpPort)
+            }
+
+            val target = if (!EnvironmentUtils.isWifiRequired() && activeTcpPort in 1..65535) {
+                AdbMdnsResult("127.0.0.1", activeTcpPort)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasSecureSettingsPermission) {
                 withContext(Dispatchers.IO) {
-                    runCatching { discoverWirelessAdbTarget() }.getOrNull()
+                    try {
+                        discoverWirelessAdbTarget()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(AppConstants.TAG, "Wireless ADB discovery failed", e)
+                        null
+                    }
                 }
+            } else if (activeTcpPort in 1..65535) {
+                AdbMdnsResult("127.0.0.1", activeTcpPort)
+            } else if (configuredPort != null) {
+                AdbMdnsResult("127.0.0.1", configuredPort)
+            } else {
+                null
             }
 
             if (target == null || !target.isValid) {
@@ -123,28 +152,23 @@ class WirelessBootStartWorker(
             }
 
             Log.i(AppConstants.TAG, "Starting Shizuku with wireless ADB on ${target.host}:${target.port}")
-            startViaAdbWithRetry(target.host, target.port)
+            AdbStarter.startAdb(applicationContext, host = target.host, port = target.port)
 
-            val binderStarted = withTimeoutOrNull(10_000L) {
-                while (!Shizuku.pingBinder()) {
-                    delay(300L)
-                }
+            val binderStarted = runCatching {
+                Starter.waitForBinder(30_000L)
                 true
-            } == true
+            }.getOrElse {
+                runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+            }
 
             if (binderStarted) {
                 Log.i(AppConstants.TAG, "Shizuku started successfully via WirelessBootStartWorker")
                 ShizukuSettings.setLastLaunchMode(ShizukuSettings.LaunchMethod.ADB)
-                
-                if (hasSecureSettingsPermission) {
-                    try {
-                        Settings.Global.putInt(cr, "adb_wifi_enabled", 0)
-                    } catch (_: Exception) {
-                    }
-                }
+                ShizukuSettings.setUserStopped(false)
 
-                if (ShizukuSettings.getPreferences().getBoolean(ShizukuSettings.WATCHDOG_ENABLED_ADB, false)) {
+                if (ShizukuSettings.isWatchdogEnabled()) {
                     WatchdogService.start(applicationContext)
+                    WatchdogCheckWorker.ensureScheduled(applicationContext)
                 }
 
                 BootStartNotifications.dismiss(applicationContext)
@@ -161,21 +185,28 @@ class WirelessBootStartWorker(
                 BootStartNotifications.showWaitingForRetry(applicationContext)
                 return Result.retry()
             }
-
         } catch (e: CancellationException) {
             Log.i(AppConstants.TAG, "WirelessBootStartWorker cancelled", e)
-            BootStartNotifications.showWaitingForRetry(applicationContext)
+            if (!ShizukuSettings.isUserStopped() && !runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+                BootStartNotifications.showWaitingForRetry(applicationContext)
+            }
             throw e
         } catch (e: Exception) {
             Log.e(AppConstants.TAG, "WirelessBootStartWorker error", e)
-            if (Shizuku.pingBinder()) {
+            if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+                ShizukuSettings.setLastLaunchMode(ShizukuSettings.LaunchMethod.ADB)
+                ShizukuSettings.setUserStopped(false)
+                if (ShizukuSettings.isWatchdogEnabled()) {
+                    WatchdogService.start(applicationContext)
+                    WatchdogCheckWorker.ensureScheduled(applicationContext)
+                }
                 BootStartNotifications.dismiss(applicationContext)
                 return Result.success()
             }
             if (runAttemptCount >= 5) {
                 BootStartNotifications.showFailure(
                     applicationContext,
-                    "${e.message ?: applicationContext.getString(R.string.notification_service_start_failed)}"
+                    e.message ?: applicationContext.getString(R.string.notification_service_start_failed)
                 )
                 return Result.failure()
             }
@@ -194,6 +225,7 @@ class WirelessBootStartWorker(
             val km = applicationContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
             var unlockReceiver: BroadcastReceiver? = null
             var timeoutJob: Job? = null
+            var awaitingAuth = false
 
             val adbMdns = AdbMdns(applicationContext, AdbMdns.TLS_CONNECT) { result ->
                 if (result.isValid) {
@@ -202,6 +234,7 @@ class WirelessBootStartWorker(
             }
 
             fun startDiscoveryWithTimeout() {
+                awaitingAuth = false
                 try {
                     adbMdns.start()
                 } catch (e: Exception) {
@@ -222,7 +255,7 @@ class WirelessBootStartWorker(
                             if (intent.action == Intent.ACTION_USER_PRESENT) {
                                 runCatching { context.unregisterReceiver(this) }
                                 unlockReceiver = null
-                                runCatching { Settings.Global.putInt(cr, "adb_wifi_enabled", 1) }
+                                AdbStarter.putGlobalIntIfChanged(cr, "adb_wifi_enabled", 1)
                             }
                         }
                     }
@@ -233,23 +266,38 @@ class WirelessBootStartWorker(
                         filter,
                         ContextCompat.RECEIVER_NOT_EXPORTED
                     )
+                    timeoutJob?.cancel()
+                } else {
+                    awaitingAuth = true
+                    timeoutJob?.cancel()
+                    timeoutJob = launch {
+                        delay(15_000L)
+                        close(SecurityException("Network is not authorized for wireless debugging"))
+                    }
                 }
-                timeoutJob?.cancel()
                 adbMdns.stop()
             }
 
             val observer = object : ContentObserver(null) {
                 override fun onChange(selfChange: Boolean) {
                     when (Settings.Global.getInt(cr, "adb_wifi_enabled", 0)) {
-                        0 -> handleKeyguardOrAuth()
+                        0 -> if (awaitingAuth) {
+                            close(SecurityException("Network is not authorized for wireless debugging"))
+                        } else {
+                            handleKeyguardOrAuth()
+                        }
                         1 -> startDiscoveryWithTimeout()
                     }
                 }
             }
 
-            runCatching { Settings.Global.putInt(cr, "adb_wifi_enabled", 1) }
             cr.registerContentObserver(Settings.Global.getUriFor("adb_wifi_enabled"), false, observer)
-            startDiscoveryWithTimeout()
+            val enabled = AdbStarter.putGlobalIntIfChanged(cr, "adb_wifi_enabled", 1)
+            if (!enabled && Settings.Global.getInt(cr, "adb_wifi_enabled", 0) != 1) {
+                close(SecurityException("Permission denied enabling adb_wifi_enabled (Android 15+ MANAGE_DEBUGGING)"))
+            } else {
+                startDiscoveryWithTimeout()
+            }
 
             awaitClose {
                 adbMdns.stop()
@@ -262,44 +310,14 @@ class WirelessBootStartWorker(
         }.first()
     }
 
-    private suspend fun startViaAdbWithRetry(host: String, port: Int) = withContext(Dispatchers.IO) {
-        val key = try {
-            AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
-        } catch (e: Throwable) {
-            throw AdbKeyException(e)
-        }
-
-        AdbClient(host, port, key).use { client ->
-            connectWithRetry(client)
-            client.shellCommand(Starter.internalCommand) {
-                Log.d(AppConstants.TAG, "starter output: ${String(it)}")
-            }
-        }
-    }
-
-    private suspend fun connectWithRetry(client: AdbClient) {
-        var delayTime = 0L
-        val maxAttempts = 5
-        for (attempt in 1..maxAttempts) {
-            try {
-                if (delayTime > 0) delay(delayTime)
-                client.connect()
-                break
-            } catch (e: Exception) {
-                if (
-                    attempt == maxAttempts ||
-                    e is CancellationException ||
-                    e is SocketTimeoutException
-                ) throw e
-                delayTime += 800L
-            }
-        }
-    }
-
     companion object {
         private const val UNIQUE_WORK_NAME = "wireless_boot_start"
 
         fun getStartableAdbPort(): Int? = AdbWirelessHelper().getStartableAdbPort()
+
+        private fun isUserUnlocked(context: Context): Boolean {
+            return context.getSystemService(UserManager::class.java)?.isUserUnlocked == true
+        }
 
         private fun isRunning(context: Context): Boolean = try {
             WorkManager.getInstance(context)
@@ -311,20 +329,37 @@ class WirelessBootStartWorker(
         }
 
         fun enqueue(context: Context) {
+            val appContext = context.applicationContext ?: context
+            if (!isUserUnlocked(appContext)) {
+                Log.w(AppConstants.TAG, "User is locked (Direct Boot), deferring WirelessBootStartWorker enqueue")
+                return
+            }
+
             // Boot, unlock and Wi-Fi triggers arrive together; REPLACE would cancel an in-flight
             // ADB start and restart it from scratch.
-            if (isRunning(context)) {
+            if (isRunning(appContext)) {
                 Log.i(AppConstants.TAG, "Wireless boot start already running, skip enqueue")
                 return
             }
 
-            val constraints = if (getStartableAdbPort() == null) {
-                BootStartNotifications.showWaitingForNetwork(context)
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.UNMETERED)
-                    .build()
+            val constraints = if (EnvironmentUtils.isWifiRequired()) {
+                BootStartNotifications.showWaitingForNetwork(appContext)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val wifiRequest = NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        .build()
+                    Constraints.Builder()
+                        .setRequiredNetworkRequest(wifiRequest, NetworkType.UNMETERED)
+                        .build()
+                } else {
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.UNMETERED)
+                        .build()
+                }
             } else {
-                BootStartNotifications.showConnecting(context)
+                BootStartNotifications.showConnecting(appContext)
                 Constraints.NONE
             }
 
@@ -333,17 +368,28 @@ class WirelessBootStartWorker(
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                request
-            )
+            runCatching {
+                WorkManager.getInstance(appContext).enqueueUniqueWork(
+                    UNIQUE_WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    request
+                )
+            }.onFailure {
+                Log.w(AppConstants.TAG, "Failed to enqueue WirelessBootStartWorker", it)
+            }
         }
 
         fun cancel(context: Context) {
-            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
-            UserPresentRestartReceiver.setEnabled(context, false)
-            BootStartNotifications.dismiss(context)
+            val appContext = context.applicationContext ?: context
+            if (isUserUnlocked(appContext)) {
+                runCatching {
+                    WorkManager.getInstance(appContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+                }.onFailure {
+                    Log.w(AppConstants.TAG, "Failed to cancel WirelessBootStartWorker", it)
+                }
+            }
+            UserPresentRestartReceiver.setEnabled(appContext, false)
+            BootStartNotifications.dismiss(appContext)
         }
     }
 }

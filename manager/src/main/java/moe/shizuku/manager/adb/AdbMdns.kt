@@ -55,12 +55,19 @@ class AdbMdns(
         if (!running) return
         running = false
         if (registered) {
-            nsdManager.stopServiceDiscovery(listener)
+            runCatching {
+                nsdManager.stopServiceDiscovery(listener)
+            }.onFailure {
+                Log.w(TAG, "Failed to stop service discovery", it)
+            }
         }
     }
 
     private fun onDiscoveryStart() {
         registered = true
+        if (!running) {
+            runCatching { nsdManager.stopServiceDiscovery(listener) }
+        }
     }
 
     private fun onDiscoveryStop() {
@@ -154,6 +161,7 @@ class AdbMdns(
 
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.v(TAG, "onStartDiscoveryFailed: $serviceType, $errorCode")
+            adbMdns.onDiscoveryStop()
         }
 
         override fun onDiscoveryStopped(serviceType: String) {
@@ -163,6 +171,7 @@ class AdbMdns(
 
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.v(TAG, "onStopDiscoveryFailed: $serviceType, $errorCode")
+            adbMdns.onDiscoveryStop()
         }
 
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {

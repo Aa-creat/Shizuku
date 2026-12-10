@@ -6,8 +6,11 @@ plugins {
 
 android {
     namespace 'moe.shizuku.server'
+    defaultConfig {
+        buildConfigField "String", "MANAGER_APPLICATION_ID", "\"${project(':manager').android.defaultConfig.applicationId}\""
+    }
     buildFeatures {
-        buildConfig = false
+        buildConfig = true
     }
 }
 

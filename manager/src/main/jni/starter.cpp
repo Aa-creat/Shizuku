@@ -118,13 +118,29 @@ v_current = (uintptr_t) v + v_size - sizeof(char *); \
 }
 
 static void start_server(const char *path, const char *main_class, const char *process_name) {
+    int fds[2];
+    if (pipe(fds) == -1) {
+        perrorf("fatal: can't create pipe\n");
+        exit(EXIT_FATAL_FORK);
+    }
+
     pid_t pid = fork();
     switch (pid) {
         case -1: {
+            close(fds[0]);
+            close(fds[1]);
             perrorf("fatal: can't fork\n");
             exit(EXIT_FATAL_FORK);
         }
         case 0: {
+            close(fds[0]);
+            if (fds[1] <= 2) {
+                int new_fd = fcntl(fds[1], F_DUPFD, 3);
+                if (new_fd != -1) {
+                    close(fds[1]);
+                    fds[1] = new_fd;
+                }
+            }
             LOGD("child");
             setsid();
             chdir("/");
@@ -135,9 +151,19 @@ static void start_server(const char *path, const char *main_class, const char *p
                 dup2(fd, STDERR_FILENO);
                 if (fd > 2) close(fd);
             }
+            char buf = 0;
+            ssize_t n;
+            do {
+                n = write(fds[1], &buf, 1);
+            } while (n == -1 && errno == EINTR);
+            close(fds[1]);
             run_server(path, main_class, process_name);
         }
         default: {
+            close(fds[1]);
+            char buf;
+            while (read(fds[0], &buf, 1) == -1 && errno == EINTR) {}
+            close(fds[0]);
             printf("info: shizuku_server pid is %d\n", pid);
             printf("info: shizuku_starter exit with 0\n");
             exit(EXIT_SUCCESS);
@@ -256,6 +282,22 @@ int main(int argc, char *argv[]) {
     if (access(apk_path.c_str(), R_OK) == 0) {
         printf("info: use apk path from argv\n");
         fflush(stdout);
+    }
+
+    if (apk_path.empty()) {
+        char buf[PATH_MAX];
+        ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (len != -1) {
+            buf[len] = '\0';
+            std::string exe_path(buf);
+            size_t lib_pos = exe_path.rfind("/lib/");
+            if (lib_pos != std::string::npos) {
+                std::string candidate = exe_path.substr(0, lib_pos) + "/base.apk";
+                if (access(candidate.c_str(), R_OK) == 0) {
+                    apk_path = candidate;
+                }
+            }
+        }
     }
 
     if (apk_path.empty()) {

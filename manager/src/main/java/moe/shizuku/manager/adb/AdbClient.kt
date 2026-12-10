@@ -18,12 +18,14 @@ import rikka.core.util.BuildUtils
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.net.ssl.SSLSocket
 
 private const val TAG = "AdbClient"
+private const val CONNECT_TIMEOUT_MS = 3500
 
 class AdbClient(private val host: String, private val port: Int, private val key: AdbKey) : Closeable {
 
@@ -41,10 +43,14 @@ class AdbClient(private val host: String, private val port: Int, private val key
     private val outputStream get() = if (useTls) tlsOutputStream else plainOutputStream
 
     fun connect() {
-        socket = Socket(host, port)
-        socket.tcpNoDelay = true
-        plainInputStream = DataInputStream(socket.getInputStream())
-        plainOutputStream = DataOutputStream(socket.getOutputStream())
+        close()
+        useTls = false
+
+        this.socket = Socket()
+        this.socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        this.socket.tcpNoDelay = true
+        plainInputStream = DataInputStream(this.socket.getInputStream())
+        plainOutputStream = DataOutputStream(this.socket.getOutputStream())
 
         write(A_CNXN, A_VERSION, A_MAXDATA, "host::")
 
@@ -56,7 +62,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
             write(A_STLS, A_STLS_VERSION, 0)
 
             val sslContext = key.sslContext
-            tlsSocket = sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+            tlsSocket = sslContext.socketFactory.createSocket(this.socket, host, port, true) as SSLSocket
             tlsSocket.startHandshake()
             Log.d(TAG, "Handshake succeeded.")
 
@@ -66,7 +72,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
 
             message = read()
         } else if (message.command == A_AUTH) {
-            if (message.command != A_AUTH && message.arg0 != ADB_AUTH_TOKEN) error("not A_AUTH ADB_AUTH_TOKEN")
+            if (message.arg0 != ADB_AUTH_TOKEN) error("not A_AUTH ADB_AUTH_TOKEN")
             write(A_AUTH, ADB_AUTH_SIGNATURE, 0, key.sign(message.data))
 
             message = read()
@@ -79,9 +85,9 @@ class AdbClient(private val host: String, private val port: Int, private val key
         if (message.command != A_CNXN) error("not A_CNXN")
     }
 
-    fun shellCommand(command: String, listener: ((ByteArray) -> Unit)?) {
+    fun command(cmd: String, listener: ((ByteArray) -> Unit)? = null) {
         val localId = 1
-        write(A_OPEN, localId, 0, "shell:$command")
+        write(A_OPEN, localId, 0, cmd)
 
         var message = read()
         when (message.command) {
@@ -112,71 +118,23 @@ class AdbClient(private val host: String, private val port: Int, private val key
         }
     }
 
+    fun shellCommand(command: String, listener: ((ByteArray) -> Unit)?) {
+        command("shell:$command", listener)
+    }
+
     fun root(listener: ((ByteArray) -> Unit)?) {
-        val localId = 1
-        write(A_OPEN, localId, 0, "root:")
-
-        var message = read()
-        when (message.command) {
-            A_OKAY -> {
-                while (true) {
-                    message = read()
-                    val remoteId = message.arg0
-                    if (message.command == A_WRTE) {
-                        if (message.data_length > 0) {
-                            listener?.invoke(message.data!!)
-                        }
-                        write(A_OKAY, localId, remoteId)
-                    } else if (message.command == A_CLSE) {
-                        write(A_CLSE, localId, remoteId)
-                        break
-                    } else {
-                        error("not A_WRTE or A_CLSE")
-                    }
-                }
-            }
-
-            else -> {
-                Log.e(TAG, "not A_OKAY")
-                error("not A_OKAY")
-            }
-        }
+        command("root:", listener)
     }
 
     fun tcpip(port: Int, listener: ((ByteArray) -> Unit)?) {
-        val localId = 1
-        write(A_OPEN, localId, 0, "tcpip:$port")
-
-        var message = read()
-        when (message.command) {
-            A_OKAY -> {
-                while (true) {
-                    message = read()
-                    val remoteId = message.arg0
-                    if (message.command == A_WRTE) {
-                        if (message.data_length > 0) {
-                            listener?.invoke(message.data!!)
-                        }
-                        write(A_OKAY, localId, remoteId)
-                    } else if (message.command == A_CLSE) {
-                        write(A_CLSE, localId, remoteId)
-                        break
-                    } else {
-                        error("not A_WRTE or A_CLSE")
-                    }
-                }
-            }
-
-            else -> {
-                Log.e(TAG, "not A_OKAY")
-                error("not A_OKAY")
-            }
-        }
+        command("tcpip:$port", listener)
     }
 
-    private fun write(command: Int, arg0: Int, arg1: Int, data: ByteArray? = null) = write(AdbMessage(command, arg0, arg1, data))
+    private fun write(command: Int, arg0: Int, arg1: Int, data: ByteArray? = null) =
+        write(AdbMessage(command, arg0, arg1, data))
 
-    private fun write(command: Int, arg0: Int, arg1: Int, data: String) = write(AdbMessage(command, arg0, arg1, data))
+    private fun write(command: Int, arg0: Int, arg1: Int, data: String) =
+        write(AdbMessage(command, arg0, arg1, data))
 
     private fun write(message: AdbMessage) {
         outputStream.write(message.toByteArray())
@@ -209,31 +167,25 @@ class AdbClient(private val host: String, private val port: Int, private val key
     }
 
     override fun close() {
-        try {
-            plainInputStream.close()
-        } catch (e: Throwable) {
+        if (::plainInputStream.isInitialized) {
+            runCatching { plainInputStream.close() }
         }
-        try {
-            plainOutputStream.close()
-        } catch (e: Throwable) {
+        if (::plainOutputStream.isInitialized) {
+            runCatching { plainOutputStream.close() }
         }
-        try {
-            socket.close()
-        } catch (e: Exception) {
+        if (::socket.isInitialized) {
+            runCatching { socket.close() }
         }
 
         if (useTls) {
-            try {
-                tlsInputStream.close()
-            } catch (e: Throwable) {
+            if (::tlsInputStream.isInitialized) {
+                runCatching { tlsInputStream.close() }
             }
-            try {
-                tlsOutputStream.close()
-            } catch (e: Throwable) {
+            if (::tlsOutputStream.isInitialized) {
+                runCatching { tlsOutputStream.close() }
             }
-            try {
-                tlsSocket.close()
-            } catch (e: Exception) {
+            if (::tlsSocket.isInitialized) {
+                runCatching { tlsSocket.close() }
             }
         }
     }

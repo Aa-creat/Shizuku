@@ -11,7 +11,6 @@ import static rikka.shizuku.ShizukuApiConstants.BIND_APPLICATION_SERVER_VERSION;
 import static rikka.shizuku.ShizukuApiConstants.BIND_APPLICATION_SHOULD_SHOW_REQUEST_PERMISSION_RATIONALE;
 import static rikka.shizuku.ShizukuApiConstants.REQUEST_PERMISSION_REPLY_ALLOWED;
 import static rikka.shizuku.ShizukuApiConstants.REQUEST_PERMISSION_REPLY_IS_ONETIME;
-import static rikka.shizuku.server.ServerConstants.MANAGER_APPLICATION_ID;
 import static rikka.shizuku.server.ServerConstants.PERMISSION;
 
 import android.content.Context;
@@ -34,6 +33,7 @@ import android.os.ServiceManager;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -43,6 +43,7 @@ import rikka.shizuku.common.util.InstalledPackagesCompat;
 import moe.shizuku.api.BinderContainer;
 import moe.shizuku.common.util.BuildUtils;
 import moe.shizuku.common.util.OsUtils;
+import moe.shizuku.server.BuildConfig;
 import moe.shizuku.server.IShizukuApplication;
 import rikka.hidden.compat.ActivityManagerApis;
 import rikka.hidden.compat.DeviceIdleControllerApis;
@@ -58,6 +59,30 @@ import rikka.shizuku.server.util.HandlerUtil;
 import rikka.shizuku.server.util.UserHandleCompat;
 
 public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuClientManager, ShizukuConfigManager> {
+
+    public static final String MANAGER_APPLICATION_ID;
+
+    static {
+        String packageName = null;
+        String classpath = System.getenv("CLASSPATH");
+        if (classpath != null && !classpath.isEmpty()) {
+            String apkPath = classpath.split(File.pathSeparator)[0];
+            File parent = new File(apkPath).getParentFile();
+            if (parent != null) {
+                String dirName = parent.getName();
+                int dashIndex = dirName.indexOf('-');
+                if (dashIndex != -1) {
+                    packageName = dirName.substring(0, dashIndex);
+                } else if (!dirName.isEmpty()) {
+                    packageName = dirName;
+                }
+            }
+        }
+        if (packageName == null || packageName.isEmpty()) {
+            packageName = BuildConfig.MANAGER_APPLICATION_ID;
+        }
+        MANAGER_APPLICATION_ID = packageName;
+    }
 
     public static void main(String[] args) {
         DdmHandleAppName.setAppName("shizuku_server", 0);
@@ -473,38 +498,45 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     private static void sendBinderToClient(Binder binder, int userId) {
         try {
-            for (PackageInfo pi : InstalledPackagesCompat.getInstalledPackagesNoThrow(PackageManager.GET_PERMISSIONS, userId)) {
-                if (pi == null || pi.requestedPermissions == null)
-                    continue;
-
-                if (ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
-                    sendBinderToUserApp(binder, pi.packageName, userId);
-                }
-            }
+            List<PackageInfo> packages = InstalledPackagesCompat.getInstalledPackagesNoThrow(PackageManager.GET_PERMISSIONS, userId);
+            packages.stream()
+                    .filter(pi -> pi != null && pi.packageName != null && pi.requestedPermissions != null && ArraysKt.contains(pi.requestedPermissions, PERMISSION))
+                    .parallel()
+                    .forEach(pi -> sendBinderToUserApp(binder, pi.packageName, userId));
         } catch (Throwable tr) {
             LOGGER.e("exception when call getInstalledPackages", tr);
         }
     }
 
     void sendBinderToManager() {
-        sendBinderToManger(this);
+        sendBinderToManager(this);
     }
 
-    private static void sendBinderToManger(Binder binder) {
+    private static void sendBinderToManager(Binder binder) {
         for (int userId : UserManagerApis.getUserIdsNoThrow()) {
-            sendBinderToManger(binder, userId);
+            sendBinderToManager(binder, userId);
         }
     }
 
-    static void sendBinderToManger(Binder binder, int userId) {
-        sendBinderToUserApp(binder, MANAGER_APPLICATION_ID, userId);
+    static void sendBinderToManager(Binder binder, int userId) {
+        boolean success = sendBinderToUserApp(binder, MANAGER_APPLICATION_ID, userId);
+        if (!success) {
+            // For unknown reason, sometimes this could happens
+            // Kill Shizuku app and try again could work
+            ActivityManagerApis.forceStopPackageNoThrow(MANAGER_APPLICATION_ID, userId);
+            LOGGER.e("kill %s in user %d and try again", MANAGER_APPLICATION_ID, userId);
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (sendBinderToUserApp(binder, MANAGER_APPLICATION_ID, userId)) {
+                LOGGER.e("retry works");
+            }
+        }
     }
 
-    static void sendBinderToUserApp(Binder binder, String packageName, int userId) {
-        sendBinderToUserApp(binder, packageName, userId, true);
-    }
-
-    static void sendBinderToUserApp(Binder binder, String packageName, int userId, boolean retry) {
+    static boolean sendBinderToUserApp(Binder binder, String packageName, int userId) {
         try {
             DeviceIdleControllerApis.addPowerSaveTempWhitelistApp(packageName, 30 * 1000, userId,
                     316/* PowerExemptionManager#REASON_SHELL */, "shell");
@@ -532,24 +564,11 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             provider = ActivityManagerApis.getContentProviderExternal(name, userId, token, name);
             if (provider == null) {
                 LOGGER.e("provider is null %s %d", name, userId);
-                return;
+                return false;
             }
             if (!provider.asBinder().pingBinder()) {
                 LOGGER.e("provider is dead %s %d", name, userId);
-
-                if (retry) {
-                    // For unknown reason, sometimes this could happens
-                    // Kill Shizuku app and try again could work
-                    ActivityManagerApis.forceStopPackageNoThrow(packageName, userId);
-                    LOGGER.e("kill %s in user %d and try again", packageName, userId);
-                    Thread.sleep(1000);
-                    sendBinderToUserApp(binder, packageName, userId, false);
-                }
-                return;
-            }
-
-            if (!retry) {
-                LOGGER.e("retry works");
+                return false;
             }
 
             Bundle extra = new Bundle();
@@ -558,11 +577,14 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             Bundle reply = IContentProviderUtils.callCompat(provider, null, name, "sendBinder", null, extra);
             if (reply != null) {
                 LOGGER.i("send binder to user app %s in user %d", packageName, userId);
+                return true;
             } else {
                 LOGGER.w("failed to send binder to user app %s in user %d", packageName, userId);
+                return false;
             }
         } catch (Throwable tr) {
             LOGGER.e(tr, "failed send binder to user app %s in user %d", packageName, userId);
+            return false;
         } finally {
             if (provider != null) {
                 try {

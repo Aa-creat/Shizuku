@@ -8,20 +8,25 @@ import androidx.lifecycle.viewModelScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.AppConstants.EXTRA
 import moe.shizuku.manager.R
+import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.AdbKeyException
-import moe.shizuku.manager.adb.AdbWirelessHelper
+import moe.shizuku.manager.adb.AdbStarter
 import moe.shizuku.manager.app.AppBarActivity
 import moe.shizuku.manager.databinding.StarterActivityBinding
+import moe.shizuku.manager.utils.ShizukuStateMachine
+import moe.shizuku.manager.watchdog.WatchdogCheckWorker
+import moe.shizuku.manager.watchdog.WatchdogService
 import rikka.lifecycle.Resource
 import rikka.lifecycle.Status
 import rikka.lifecycle.viewModels
 import rikka.shizuku.Shizuku
 import java.net.ConnectException
+import java.net.SocketTimeoutException
 import javax.net.ssl.SSLProtocolException
 
 private class NotRootedException : Exception()
@@ -56,7 +61,7 @@ class StarterActivity : AppBarActivity() {
         setContentView(binding.root)
 
         viewModel.output.observe(this) {
-            val output = it.data!!.trim()
+            val output = it.data.orEmpty().trim()
             if (output.endsWith("info: shizuku_starter exit with 0")) {
                 beginWaitingForService()
             } else if (it.status == Status.ERROR) {
@@ -68,7 +73,7 @@ class StarterActivity : AppBarActivity() {
                     is NotRootedException -> {
                         message = R.string.start_with_root_failed
                     }
-                    is ConnectException -> {
+                    is ConnectException, is SocketTimeoutException -> {
                         message = R.string.cannot_connect_port
                     }
                     is SSLProtocolException -> {
@@ -123,13 +128,23 @@ class StarterActivity : AppBarActivity() {
 
         Shizuku.removeBinderReceivedListener(listener)
         waitingForServiceListener = null
+
+        val isRoot = intent.getBooleanExtra(EXTRA_IS_ROOT, true)
+        ShizukuSettings.setLastLaunchMode(
+            if (isRoot) ShizukuSettings.LaunchMethod.ROOT else ShizukuSettings.LaunchMethod.ADB
+        )
+        ShizukuSettings.setUserStopped(false)
+        if (ShizukuSettings.isWatchdogEnabled()) {
+            WatchdogService.start(this)
+            WatchdogCheckWorker.ensureScheduled(this)
+        }
+
         viewModel.appendOutput("Service started, this window will be automatically closed in 3 seconds")
 
         window?.decorView?.postDelayed({
             if (!isFinishing) finish()
         }, 3000)
     }
-
 }
 
 private class ViewModel(
@@ -138,50 +153,62 @@ private class ViewModel(
     host: String?,
     port: Int
 ) : androidx.lifecycle.ViewModel() {
+    private val appContext = context.applicationContext ?: context
     private val sb = StringBuilder()
-    private val _output = MutableLiveData<Resource<StringBuilder>>()
-    private val adbWirelessHelper = AdbWirelessHelper()
+    private val _output = MutableLiveData<Resource<String>>()
 
-    val output = _output as LiveData<Resource<StringBuilder>>
+    val output = _output as LiveData<Resource<String>>
 
     init {
-        context.applicationContext
+        ShizukuSettings.setUserStopped(false)
+        ShizukuStateMachine.set(ShizukuStateMachine.State.STARTING)
         try {
             if (root) {
                 startRoot()
             } else {
-                startAdb(host!!, port)
+                startAdb(host ?: "127.0.0.1", port)
             }
         } catch (e: Throwable) {
+            ShizukuStateMachine.update()
             postResult(e)
         }
     }
 
     fun appendOutput(line: String) {
-        sb.appendLine(line)
+        synchronized(sb) {
+            sb.appendLine(line)
+        }
         postResult()
     }
 
     private fun postResult(throwable: Throwable? = null) {
+        val text = synchronized(sb) { sb.toString() }
         if (throwable == null) {
-            _output.postValue(Resource.success(sb))
+            _output.postValue(Resource.success(text))
         } else {
-            _output.postValue(Resource.error(throwable, sb))
+            _output.postValue(Resource.error(throwable, text))
         }
     }
 
     private fun startRoot() {
-        sb.append("Starting with root...").append('\n').append('\n')
+        synchronized(sb) {
+            sb.append("Starting with root...").append('\n').append('\n')
+        }
         postResult()
 
-        GlobalScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             if (!Shell.getShell().isRoot) {
                 Shell.getCachedShell()?.close()
-                sb.append('\n').append("Can't open root shell, try again...").append('\n')
+                synchronized(sb) {
+                    sb.append('\n').append("Can't open root shell, try again...").append('\n')
+                }
 
                 postResult()
                 if (!Shell.getShell().isRoot) {
-                    sb.append('\n').append("Still not :(").append('\n')
+                    synchronized(sb) {
+                        sb.append('\n').append("Still not :(").append('\n')
+                    }
+                    ShizukuStateMachine.update()
                     postResult(NotRootedException())
                     return@launch
                 }
@@ -189,12 +216,17 @@ private class ViewModel(
 
             Shell.cmd(Starter.internalCommand).to(object : CallbackList<String?>() {
                 override fun onAddElement(s: String?) {
-                    sb.append(s).append('\n')
+                    synchronized(sb) {
+                        sb.append(s).append('\n')
+                    }
                     postResult()
                 }
             }).submit {
                 if (it.code != 0) {
-                    sb.append('\n').append("Send this to developer may help solve the problem.")
+                    synchronized(sb) {
+                        sb.append('\n').append("Send this to developer may help solve the problem.")
+                    }
+                    ShizukuStateMachine.update()
                     postResult()
                 }
             }
@@ -202,17 +234,35 @@ private class ViewModel(
     }
 
     private fun startAdb(host: String, port: Int) {
-        sb.append("Starting with wireless adb in port $port...").append('\n').append('\n')
+        synchronized(sb) {
+            sb.append("Starting with wireless adb in port $port...").append('\n').append('\n')
+        }
         postResult()
 
-        adbWirelessHelper.startShizukuViaAdb(
-            host = host,
-            port = port,
-            coroutineScope = viewModelScope,
-            onOutput = { outputString ->
-                sb.append(outputString)
-                postResult()
-            },
-            onError = { e -> postResult(e) })
+        viewModelScope.launch {
+            try {
+                AdbStarter.startAdb(
+                    context = appContext,
+                    host = host,
+                    port = port,
+                    disableWifiAfter = false
+                ) { outputString ->
+                    synchronized(sb) {
+                        sb.append(outputString)
+                    }
+                    postResult()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                synchronized(sb) {
+                    val message = e.message
+                    if (!message.isNullOrBlank()) {
+                        sb.append('\n').append(message).append('\n')
+                    }
+                }
+                postResult(e)
+            }
+        }
     }
 }
